@@ -396,7 +396,7 @@ export function TransfersVendorsView({
             No receiving or transfer records synced yet
           </h2>
           <p className="text-sm text-slate-600 leading-relaxed mb-6">
-            Sync your Google Drive folder containing{' '}
+            Sync your local Microbiz folder containing{' '}
             <span className="font-mono text-slate-800">po_hi.dbf</span> to match vendor IDs across
             incoming supplier deliveries (+), bar/restaurant department transfers at cost (-),
             breakage losses, and theft losses.
@@ -407,7 +407,7 @@ export function TransfersVendorsView({
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg"
           >
             <FolderSync className="w-4 h-4" />
-            Connect Google Drive Folder
+            Open Local Sync
           </button>
         </div>
 

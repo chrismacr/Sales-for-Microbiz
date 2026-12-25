@@ -1,16 +1,10 @@
-const { app, BrowserWindow, shell, Menu } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, Menu } = require('electron');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const APP_DIST_DIR = path.join(__dirname, 'app-dist');
 const PREFERRED_PORT = 41731;
-
-// Present a standard Chrome User-Agent (without "Electron/..." or custom app name)
-// so Google OAuth sign-in popups are not rejected with 403 disallowed_useragent.
-const CHROME_VERSION = process.versions.chrome || '134.0.0.0';
-const CLEAN_USER_AGENT = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VERSION} Safari/537.36`;
-app.userAgentFallback = CLEAN_USER_AGENT;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -33,26 +27,108 @@ const MIME_TYPES = {
 let server = null;
 let mainWindow = null;
 
-function isAllowedPopupUrl(rawUrl) {
-  if (!rawUrl || rawUrl === 'about:blank') return true;
+function isSafeExternalUrl(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol === 'about:') return true;
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    const host = parsed.hostname.toLowerCase();
-    return (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === 'accounts.google.com' ||
-      host === 'accounts.youtube.com' ||
-      host.endsWith('.firebaseapp.com') ||
-      host.endsWith('.web.app') ||
-      host.endsWith('.google.com') ||
-      host.endsWith('.googleapis.com')
-    );
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
   } catch {
     return false;
   }
+}
+
+function listDbfEntriesInDir(folderPath) {
+  if (typeof folderPath !== 'string' || !folderPath.trim()) {
+    throw new Error('Folder path is empty.');
+  }
+  const resolvedDir = path.resolve(folderPath.trim());
+  if (!fs.existsSync(resolvedDir) || !fs.statSync(resolvedDir).isDirectory()) {
+    throw new Error(`Folder not found: ${resolvedDir}`);
+  }
+
+  const entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
+  const dbfs = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    if (!entry.name.toLowerCase().endsWith('.dbf')) continue;
+    const fullPath = path.resolve(resolvedDir, entry.name);
+    if (!fullPath.startsWith(resolvedDir + path.sep)) continue;
+    const stat = fs.statSync(fullPath);
+    dbfs.push({
+      name: entry.name,
+      fullPath,
+      size: stat.size,
+      modifiedTime: stat.mtime.toISOString(),
+      mtimeMs: stat.mtimeMs,
+    });
+  }
+  // Sort newest first so duplicate matches prefer the latest file
+  dbfs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return { resolvedDir, folderName: path.basename(resolvedDir) || resolvedDir, dbfs };
+}
+
+function matchDbfEntry(dbfs, exactNames, partialFallback) {
+  for (const exact of exactNames) {
+    const hit = dbfs.find((f) => f.name.toLowerCase() === exact);
+    if (hit) return hit;
+  }
+  if (partialFallback) {
+    return dbfs.find((f) => f.name.toLowerCase().includes(partialFallback)) ?? null;
+  }
+  return null;
+}
+
+function registerDesktopIpc() {
+  ipcMain.handle('desktop:pick-folder', async () => {
+    const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
+      title: 'Select Microbiz DBF Folder',
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+      return null;
+    }
+    const { resolvedDir, folderName, dbfs } = listDbfEntriesInDir(result.filePaths[0]);
+    return {
+      folderPath: resolvedDir,
+      folderName,
+      dbfFiles: dbfs.map(({ name, size, modifiedTime }) => ({ name, size, modifiedTime })),
+    };
+  });
+
+  ipcMain.handle('desktop:scan-folder', async (_event, folderPath) => {
+    const { resolvedDir, folderName, dbfs } = listDbfEntriesInDir(folderPath);
+    return {
+      folderPath: resolvedDir,
+      folderName,
+      dbfFiles: dbfs.map(({ name, size, modifiedTime }) => ({ name, size, modifiedTime })),
+    };
+  });
+
+  ipcMain.handle('desktop:read-dbf-files', async (_event, folderPath) => {
+    const { resolvedDir, folderName, dbfs } = listDbfEntriesInDir(folderPath);
+    const productEntry = matchDbfEntry(dbfs, ['product.dbf', 'products.dbf'], 'product');
+    const invoiceEntry = matchDbfEntry(dbfs, ['invoice.dbf', 'invoices.dbf'], 'invoice');
+    const poHiEntry = matchDbfEntry(dbfs, ['po_hi.dbf', 'pohi.dbf', 'po-hi.dbf'], 'po_hi') ??
+      matchDbfEntry(dbfs, [], 'pohi');
+
+    const readEntry = (entry) => {
+      if (!entry) return null;
+      const buf = fs.readFileSync(entry.fullPath);
+      return {
+        name: entry.name,
+        size: entry.size,
+        modifiedTime: entry.modifiedTime,
+        bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+      };
+    };
+
+    return {
+      folderPath: resolvedDir,
+      folderName,
+      product: readEntry(productEntry),
+      invoice: readEntry(invoiceEntry),
+      poHi: readEntry(poHiEntry),
+    };
+  });
 }
 
 function startStaticServer() {
@@ -78,7 +154,6 @@ function startStaticServer() {
       }
 
       if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-        // SPA fallback for client routes
         filePath = path.join(distRoot, 'index.html');
       }
 
@@ -137,6 +212,7 @@ function createWindow(appUrl) {
     backgroundColor: '#f8fafc',
     autoHideMenuBar: true,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -145,37 +221,22 @@ function createWindow(appUrl) {
 
   Menu.setApplicationMenu(null);
 
-  // Firebase Auth signInWithPopup opens an initial "about:blank" popup and then
-  // navigates it to *.firebaseapp.com/__/auth/handler -> accounts.google.com.
-  // Allowing about:blank & OAuth hosts preserves window.opener for postMessage.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedPopupUrl(url)) {
-      return {
-        action: 'allow',
-        overrideBrowserWindowOptions: {
-          width: 540,
-          height: 700,
-          autoHideMenuBar: true,
-        },
-      };
+    if (isSafeExternalUrl(url)) {
+      shell.openExternal(url);
     }
-    shell.openExternal(url);
     return { action: 'deny' };
-  });
-
-  mainWindow.webContents.on('did-create-window', (childWindow) => {
-    childWindow.setMenuBarVisibility(false);
-    childWindow.webContents.setUserAgent(CLEAN_USER_AGENT);
   });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 
-  mainWindow.loadURL(appUrl, { userAgent: CLEAN_USER_AGENT });
+  mainWindow.loadURL(appUrl);
 }
 
 app.whenReady().then(async () => {
+  registerDesktopIpc();
   const { httpServer, url } = await startStaticServer();
   server = httpServer;
   createWindow(url);

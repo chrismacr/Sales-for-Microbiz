@@ -544,7 +544,7 @@ export function AbcAnalysisView({
       <div className="bg-white border border-slate-200 rounded-xl p-12 text-center max-w-2xl mx-auto mt-8">
         <h2 className="text-xl font-bold text-slate-900 mb-2">ABC Classification awaiting data</h2>
         <p className="text-sm text-slate-600 leading-relaxed mb-6">
-          Connect your Google Drive folder with{' '}
+          Select your local Microbiz folder with{' '}
           <span className="font-mono text-slate-800">product.dbf</span> and{' '}
           <span className="font-mono text-slate-800">invoice.dbf</span> to compute Pareto revenue
           tiers, annualized turnover rates, and days of inventory on hand.
@@ -555,7 +555,7 @@ export function AbcAnalysisView({
           className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg"
         >
           <FolderSync className="w-4 h-4" />
-          Connect Google Drive Folder
+          Open Local Sync
         </button>
       </div>
     );

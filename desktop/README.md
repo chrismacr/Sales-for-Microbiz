@@ -26,5 +26,6 @@ This folder packages the web app into a standalone Windows NSIS installer (`Sale
 3. Find the generated installer inside `desktop\release\`.
 
 ## Notes
-- The desktop app serves the bundled build over `http://localhost:41731/` so your local IndexedDB/localStorage data persists across restarts and Google Sign-In / Google Drive popups work properly (`localhost` must be in Firebase Authentication → Authorized domains).
+- The desktop app runs 100% locally with no sign-in or cloud account required, serving the bundled build over `http://localhost:41731/` so your local IndexedDB/localStorage data persists across restarts and updates.
+- Open the **Local Sync** tab to pick your Microbiz folder (e.g. `C:\Microbiz` or a Google Drive for Desktop folder) and auto-sync `.dbf` files straight from disk.
 - The installer is unsigned, so Windows SmartScreen may show "More info → Run anyway" on first launch.

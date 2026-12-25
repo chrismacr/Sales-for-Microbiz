@@ -1,19 +1,17 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
-  Check,
-  ChevronRight,
-  Folder,
   FolderOpen,
   RefreshCw,
   Save,
-  Search,
   Upload,
 } from 'lucide-react';
-import { listDbfFilesInFolder, listDriveFolders } from '../lib/googleDrive';
+import {
+  supportsBrowserFolderPicker,
+  type LocalDbfFileInfo,
+} from '../lib/localFolderSync';
 import {
   DBF_MAPPING_NONE,
-  type DriveItem,
   type InventorySnapshotMeta,
   type InvoiceFieldMapping,
   type PoHiFieldMapping,
@@ -23,14 +21,15 @@ import {
 } from '../types/inventory';
 
 interface DriveSyncViewProps {
-  accessToken: string | null;
+  isDesktopApp: boolean;
+  canSyncLinkedFolder: boolean;
+  folderDbfFiles: LocalDbfFileInfo[];
   preferences: UserPreferences;
   snapshot: InventorySnapshotMeta | null;
   syncLogs: SyncLogEntry[];
   isSyncing: boolean;
   syncProgressMsg: string | null;
-  onReconnectDrive: () => void;
-  onSelectDriveFolder: (folderId: string, folderName: string) => Promise<void>;
+  onChooseLocalFolder: () => Promise<void>;
   onSyncNow: () => Promise<void>;
   onUploadLocalDbfs: (files: FileList) => Promise<void>;
   onSaveSettings: (updates: Partial<UserPreferences>) => Promise<void>;
@@ -49,27 +48,21 @@ function formatBytes(bytes: number): string {
 }
 
 export function DriveSyncView({
-  accessToken,
+  isDesktopApp,
+  canSyncLinkedFolder,
+  folderDbfFiles,
   preferences,
   snapshot,
   syncLogs,
   isSyncing,
   syncProgressMsg,
-  onReconnectDrive,
-  onSelectDriveFolder,
+  onChooseLocalFolder,
   onSyncNow,
   onUploadLocalDbfs,
   onSaveSettings,
   onRemapColumns,
 }: DriveSyncViewProps) {
-  const [folders, setFolders] = useState<DriveItem[]>([]);
-  const [folderSearch, setFolderSearch] = useState('');
-  const [folderTrail, setFolderTrail] = useState<{ id: string; name: string }[]>([]);
-  const [previewFiles, setPreviewFiles] = useState<DriveItem[]>([]);
-  const [previewFolder, setPreviewFolder] = useState<DriveItem | null>(null);
-  const [isLoadingFolders, setIsLoadingFolders] = useState(false);
-  const [driveError, setDriveError] = useState<string | null>(null);
-  const [showBrowser, setShowBrowser] = useState(!preferences.driveFolderId);
+  const canPickFolder = isDesktopApp || supportsBrowserFolderPicker();
 
   // Sync schedule & threshold settings
   const [autoSyncMinutes, setAutoSyncMinutes] = useState(preferences.autoSyncMinutes);
@@ -90,50 +83,6 @@ export function DriveSyncView({
     setInvMap(preferences.invoiceMapping);
     setPoMap(preferences.poHiMapping);
   }, [preferences]);
-
-  const fetchFolders = async (queryText = '', parentId?: string) => {
-    if (!accessToken) return;
-    setIsLoadingFolders(true);
-    setDriveError(null);
-    try {
-      const results = await listDriveFolders(accessToken, queryText, parentId);
-      setFolders(results);
-    } catch (err) {
-      setDriveError(err instanceof Error ? err.message : 'Unable to load Google Drive folders.');
-    } finally {
-      setIsLoadingFolders(false);
-    }
-  };
-
-  useEffect(() => {
-    if (showBrowser && accessToken) {
-      const currentParent = folderTrail.length > 0 ? folderTrail[folderTrail.length - 1].id : undefined;
-      void fetchFolders(folderSearch, currentParent);
-    }
-  }, [showBrowser, accessToken, folderTrail]);
-
-  const handleInspectFolder = async (folder: DriveItem) => {
-    if (!accessToken) return;
-    setPreviewFolder(folder);
-    setPreviewFiles([]);
-    try {
-      const dbfs = await listDbfFilesInFolder(accessToken, folder.id);
-      setPreviewFiles(dbfs);
-    } catch (err) {
-      setDriveError(err instanceof Error ? err.message : 'Could not inspect folder contents.');
-    }
-  };
-
-  const handleDrillIntoFolder = (folder: DriveItem) => {
-    setFolderSearch('');
-    setFolderTrail((prev) => [...prev, { id: folder.id, name: folder.name }]);
-    void handleInspectFolder(folder);
-  };
-
-  const handleConfirmFolder = async (folder: DriveItem) => {
-    await onSelectDriveFolder(folder.id, folder.name);
-    setShowBrowser(false);
-  };
 
   const handleSavePrefs = async () => {
     setIsSavingSettings(true);
@@ -165,64 +114,52 @@ export function DriveSyncView({
 
   return (
     <div className="space-y-6">
-      {/* Connected Google Drive Folder Card */}
+      {/* Linked Local Microbiz Folder Card */}
       <div className="bg-white border border-slate-200 rounded-lg p-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <p className="text-xs font-medium text-slate-500">Linked Microbiz Google Drive Folder</p>
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-slate-500">
+              {isDesktopApp ? 'Linked Windows Microbiz Folder' : 'Linked Local Microbiz Folder'}
+            </p>
             <h2 className="text-lg font-bold text-slate-900 mt-1 flex items-center gap-2">
               <FolderOpen className="w-5 h-5 text-blue-700 shrink-0" />
-              {preferences.driveFolderName || 'No folder selected yet'}
+              <span className="truncate">
+                {preferences.driveFolderName || 'No folder selected yet'}
+              </span>
             </h2>
+            {isDesktopApp && preferences.driveFolderId && (
+              <p className="text-xs font-mono text-slate-500 mt-0.5 truncate">
+                {preferences.driveFolderId}
+              </p>
+            )}
             <p className="text-xs text-slate-500 mt-1">
               {snapshot?.syncedAtIso
                 ? `Last synced ${new Date(snapshot.syncedAtIso).toLocaleString('en-US')} · ${snapshot.totalSkus.toLocaleString()} SKUs`
-                : 'Select a Google Drive folder containing product.dbf, invoice.dbf, and po_hi.dbf'}
+                : 'Point to your local Microbiz folder (e.g. C:\\Microbiz or a Google Drive for Desktop folder) containing product.dbf, invoice.dbf, and po_hi.dbf.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {!accessToken ? (
-              <>
-                <button
-                  type="button"
-                  onClick={onReconnectDrive}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
-                >
-                  {preferences.driveFolderId ? 'Reconnect & Browse Folders' : 'Reconnect Google Drive'}
-                </button>
-                {preferences.driveFolderId && (
-                  <button
-                    type="button"
-                    disabled={isSyncing}
-                    onClick={onSyncNow}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                    {isSyncing ? 'Syncing...' : 'Sync from Drive Now'}
-                  </button>
-                )}
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setShowBrowser((prev) => !prev)}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
-                >
-                  {showBrowser ? 'Hide Folder Browser' : 'Choose Drive Folder'}
-                </button>
-                <button
-                  type="button"
-                  disabled={!preferences.driveFolderId || isSyncing}
-                  onClick={onSyncNow}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-50 whitespace-nowrap"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                  {isSyncing ? 'Syncing...' : 'Sync from Drive Now'}
-                </button>
-              </>
+            {canPickFolder && (
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={() => void onChooseLocalFolder()}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-blue-700" />
+                {preferences.driveFolderId ? 'Change Folder' : 'Choose Local Folder'}
+              </button>
             )}
+            <button
+              type="button"
+              disabled={!canSyncLinkedFolder || isSyncing}
+              onClick={() => void onSyncNow()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-50 whitespace-nowrap cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              {isSyncing ? 'Syncing...' : 'Sync Folder Now'}
+            </button>
           </div>
         </div>
 
@@ -232,172 +169,23 @@ export function DriveSyncView({
           </div>
         )}
 
-        {/* Drive Folder Browser */}
-        {showBrowser && accessToken && (
-          <div className="mt-6 pt-6 border-t border-slate-200 grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 space-y-3">
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={folderSearch}
-                    onChange={(e) => setFolderSearch(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        setFolderTrail([]);
-                        void fetchFolders(folderSearch);
-                      }
-                    }}
-                    placeholder="Search your Google Drive folders by name..."
-                    className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:border-blue-600 focus:outline-none"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFolderTrail([]);
-                    void fetchFolders(folderSearch);
-                  }}
-                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+        {folderDbfFiles.length > 0 && (
+          <div className="mt-5 pt-4 border-t border-slate-200">
+            <p className="text-xs font-semibold text-slate-700 mb-2.5">
+              DBF Files Detected in Folder ({folderDbfFiles.length})
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {folderDbfFiles.slice(0, 12).map((f) => (
+                <div
+                  key={`${f.name}-${f.modifiedTime}`}
+                  className="flex items-center justify-between text-xs bg-slate-50 border border-slate-200 rounded px-3 py-2"
                 >
-                  Search
-                </button>
-              </div>
-
-              {/* Folder Breadcrumb */}
-              <div className="flex items-center gap-1.5 text-xs text-slate-600 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFolderTrail([]);
-                    setFolderSearch('');
-                  }}
-                  className="hover:text-blue-700 font-medium"
-                >
-                  All Drive Folders
-                </button>
-                {folderTrail.map((crumb, idx) => (
-                  <span key={crumb.id} className="inline-flex items-center gap-1.5">
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                    <button
-                      type="button"
-                      onClick={() => setFolderTrail(folderTrail.slice(0, idx + 1))}
-                      className="hover:text-blue-700 font-medium"
-                    >
-                      {crumb.name}
-                    </button>
+                  <span className="font-mono font-medium text-slate-800 truncate">{f.name}</span>
+                  <span className="font-mono text-[11px] text-slate-500 shrink-0 ml-2">
+                    {formatBytes(f.size)}
                   </span>
-                ))}
-              </div>
-
-              {driveError && (
-                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{driveError}</span>
                 </div>
-              )}
-
-              <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-72 overflow-y-auto">
-                {isLoadingFolders ? (
-                  <div className="p-6 text-center text-xs text-slate-500">
-                    Loading Google Drive folders...
-                  </div>
-                ) : folders.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-500">
-                    No folders found here. Try searching by folder name.
-                  </div>
-                ) : (
-                  folders.map((folder) => {
-                    const isSelected = previewFolder?.id === folder.id;
-                    return (
-                      <div
-                        key={folder.id}
-                        className={`px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs transition-colors ${
-                          isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void handleInspectFolder(folder)}
-                          onDoubleClick={() => handleDrillIntoFolder(folder)}
-                          className="flex items-center gap-2.5 min-w-0 text-left flex-1"
-                        >
-                          <Folder className="w-4 h-4 text-blue-700 shrink-0" />
-                          <span className="font-medium text-slate-900 truncate">
-                            {folder.name}
-                          </span>
-                        </button>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleDrillIntoFolder(folder)}
-                            className="px-2 py-1 text-[11px] text-slate-600 hover:text-slate-900 border border-slate-200 bg-white rounded"
-                          >
-                            Open
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleConfirmFolder(folder)}
-                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded"
-                          >
-                            Select
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-
-            {/* Folder Preview Panel */}
-            <div className="lg:col-span-5 bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col justify-between">
-              <div>
-                <p className="text-xs font-semibold text-slate-800">
-                  {previewFolder ? `DBF Files in "${previewFolder.name}"` : 'Folder Contents Preview'}
-                </p>
-                {!previewFolder ? (
-                  <p className="text-xs text-slate-500 mt-2">
-                    Click any folder on the left to check whether{' '}
-                    <span className="font-mono">product.dbf</span>,{' '}
-                    <span className="font-mono">invoice.dbf</span>, and{' '}
-                    <span className="font-mono">po_hi.dbf</span> are present.
-                  </p>
-                ) : previewFiles.length === 0 ? (
-                  <p className="text-xs text-slate-500 mt-2">
-                    No .dbf files found directly inside this folder. Try clicking Open to check
-                    subfolders.
-                  </p>
-                ) : (
-                  <ul className="mt-3 space-y-2">
-                    {previewFiles.map((f) => (
-                      <li
-                        key={f.id}
-                        className="flex items-center justify-between text-xs bg-white border border-slate-200 rounded px-3 py-2"
-                      >
-                        <span className="font-mono font-medium text-slate-800 truncate">
-                          {f.name}
-                        </span>
-                        <span className="font-mono text-[11px] text-slate-500 shrink-0 ml-2">
-                          {formatBytes(Number(f.size ?? 0))}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {previewFolder && (
-                <button
-                  type="button"
-                  onClick={() => void handleConfirmFolder(previewFolder)}
-                  className="mt-4 w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  Use &amp; Sync &ldquo;{previewFolder.name}&rdquo;
-                </button>
-              )}
+              ))}
             </div>
           </div>
         )}
@@ -457,10 +245,10 @@ export function DriveSyncView({
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Sync Cadence &amp; Stock Alerts
+              Auto-Sync Cadence &amp; Stock Alerts
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Automatically checks Drive for updated DBF files while the workspace is open.
+              Automatically checks your linked local folder for updated DBF files while the app is open.
             </p>
           </div>
 
@@ -516,19 +304,18 @@ export function DriveSyncView({
           </button>
         </div>
 
-        {/* Optional local .dbf upload */}
+        {/* Direct Local DBF File Import */}
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Manual Local DBF Import
+              Select Local DBF Files Directly
             </h3>
             <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-              Need to inspect a local backup outside Drive? Select one or more{' '}
-              <span className="font-mono">.dbf</span> files (
+              Pick one or more <span className="font-mono">.dbf</span> files (
               <span className="font-mono">product.dbf</span>,{' '}
               <span className="font-mono">invoice.dbf</span>,{' '}
-              <span className="font-mono">po_hi.dbf</span>) to parse them locally and cache them in
-              this browser.
+              <span className="font-mono">po_hi.dbf</span>) from your computer to parse and save
+              them locally on this device.
             </p>
           </div>
 

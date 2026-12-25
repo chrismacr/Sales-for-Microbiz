@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   AlertCircle,
   ArrowLeftRight,
   BarChart3,
   FolderSync,
   Layers,
-  LogOut,
   RefreshCw,
   Settings,
   ShoppingCart,
@@ -21,7 +19,6 @@ import { OrderingSuggestionsView } from './components/OrderingSuggestionsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SalesReportsView } from './components/SalesReportsView';
 import { SettingsView } from './components/SettingsView';
-import { SignedOutLanding } from './components/SignedOutLanding';
 import { StockLevelsView } from './components/StockLevelsView';
 import { TransfersVendorsView } from './components/TransfersVendorsView';
 import {
@@ -47,17 +44,15 @@ import {
   parseDbfBuffer,
 } from './lib/dbfParser';
 import {
-  clearCachedAccessToken,
-  googleSignIn,
-  initAuth,
-  logout,
-} from './lib/firebase';
-import {
-  downloadDriveFileBuffer,
-  DriveAuthExpiredError,
-  listDbfFilesInFolder,
-  matchScanCountFiles,
-} from './lib/googleDrive';
+  isDesktopApp,
+  pickBrowserFolder,
+  pickDesktopFolder,
+  readBrowserFolderDbfs,
+  readDesktopDbfFiles,
+  scanDesktopFolder,
+  type BrowserFolderHandle,
+  type LocalDbfFileInfo,
+} from './lib/localFolderSync';
 import {
   appendLocalSyncLog,
   buildDefaultPreferences,
@@ -66,6 +61,8 @@ import {
   loadLocalPreferences,
   loadLocalProductPhotos,
   loadLocalSyncLogs,
+  LOCAL_WORKSPACE_ID,
+  migrateLegacyLocalWorkspace,
   saveLocalDataset,
   saveLocalPreferences,
   saveLocalProductPhoto,
@@ -98,23 +95,20 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: typeof Layers }[] = [
   { id: 'sales', label: 'Sales Reports', icon: TrendingUp },
   { id: 'abc', label: 'ABC & Turnover', icon: BarChart3 },
   { id: 'transfers', label: 'Receiving & Vendors', icon: ArrowLeftRight },
-  { id: 'sync', label: 'Drive Sync', icon: FolderSync },
+  { id: 'sync', label: 'Local Sync', icon: FolderSync },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
 function WorkspaceApp() {
-  // Auth gate state (Google Sign-In for read-only Drive access)
-  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
-  const [needsAuth, setNeedsAuth] = useState(true);
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [isLoggingIn, setIsLoggingIn] = useState(false);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const desktopMode = isDesktopApp();
+  const browserFolderRef = useRef<BrowserFolderHandle | null>(null);
+  const [hasBrowserFolderHandle, setHasBrowserFolderHandle] = useState(false);
+  const [folderDbfPreview, setFolderDbfPreview] = useState<LocalDbfFileInfo[]>([]);
 
   // Navigation & UI state
   const [activeTab, setActiveTab] = useState<ActiveTab>('stock');
   const [toast, setToast] = useState<string | null>(null);
-  const [driveBannerError, setDriveBannerError] = useState<string | null>(null);
+  const [syncBannerError, setSyncBannerError] = useState<string | null>(null);
 
   // Local device-persisted state (localStorage + IndexedDB)
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
@@ -200,144 +194,66 @@ function WorkspaceApp() {
     };
   }, []);
 
-  // Auth listener
+  // Load saved local preferences, logs, and IndexedDB dataset immediately on boot
   useEffect(() => {
-    const unsub = initAuth(
-      (signedInUser, accessToken) => {
-        setUser(signedInUser);
-        setToken(accessToken);
-        setNeedsAuth(false);
-        setIsCheckingAuth(false);
-      },
-      () => {
-        setUser(null);
-        setToken(null);
-        setNeedsAuth(true);
-        setIsCheckingAuth(false);
-      }
-    );
-    return unsub;
-  }, []);
-
-  const describeAuthError = (err: unknown): string => {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code ?? '')
-        : '';
-    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      return 'Sign-in window was closed before completing. Please try again.';
-    }
-    if (code === 'auth/popup-blocked') {
-      return 'Sign-in pop-up was blocked. Please allow pop-ups and try again.';
-    }
-    if (code === 'auth/unauthorized-domain') {
-      return `This app origin (${window.location.hostname}) is not authorized in Firebase Authentication. Add it under Firebase Console → Authentication → Settings → Authorized domains.`;
-    }
-    if (code === 'auth/network-request-failed') {
-      return 'Network error while contacting Google Sign-In. Check your internet connection and try again.';
-    }
-    const msg = err instanceof Error ? err.message : '';
-    return msg
-      ? `Sign-in failed (${code || 'error'}): ${msg}`
-      : 'Sign-in was cancelled or blocked. Please allow pop-ups and try again.';
-  };
-
-  const handleLogin = async () => {
-    setIsLoggingIn(true);
-    setAuthNotice(null);
-    try {
-      const result = await googleSignIn();
-      if (result) {
-        setUser(result.user);
-        setToken(result.accessToken);
-        setNeedsAuth(false);
-        setDriveBannerError(null);
-      }
-    } catch (err) {
-      console.error('Sign in failed:', err);
-      setAuthNotice(describeAuthError(err));
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
-  const handleReconnectDrive = async () => {
-    try {
-      const result = await googleSignIn(user?.email ?? undefined);
-      if (result) {
-        setToken(result.accessToken);
-        setDriveBannerError(null);
-        showToast('Google Drive connection refreshed.');
-      }
-    } catch (err) {
-      setDriveBannerError(describeAuthError(err));
-    }
-  };
-
-  const handleLogout = async () => {
-    await logout();
-    setUser(null);
-    setToken(null);
-    setNeedsAuth(true);
-    setPreferences(null);
-    setSnapshot(null);
-    setProducts([]);
-    setSales([]);
-    setMovements([]);
-    setProductPhotos({});
-    setSyncLogs([]);
-  };
-
-  // Load saved preferences, logs, and IndexedDB dataset for this device on sign-in
-  useEffect(() => {
-    if (needsAuth || !user?.uid) return;
-    const uid = user.uid;
     let cancelled = false;
     setIsLoadingData(true);
 
-    setPreferences(loadLocalPreferences(uid));
-    setSyncLogs(loadLocalSyncLogs(uid));
+    (async () => {
+      await migrateLegacyLocalWorkspace(LOCAL_WORKSPACE_ID);
+      if (cancelled) return;
 
-    Promise.all([loadLocalDataset(uid), loadLocalProductPhotos(uid)])
-      .then(([bundle, photos]) => {
-        if (cancelled) return;
-        setProductPhotos(photos);
-        if (bundle) {
-          setSnapshot(bundle.snapshot);
-          setProducts(bundle.products);
-          setSales(bundle.sales);
-          setMovements(bundle.movements);
-        } else {
-          setSnapshot(null);
-          setProducts([]);
-          setSales([]);
-          setMovements([]);
+      const loadedPrefs = loadLocalPreferences(LOCAL_WORKSPACE_ID);
+      setPreferences(loadedPrefs);
+      setSyncLogs(loadLocalSyncLogs(LOCAL_WORKSPACE_ID));
+
+      const [bundle, photos] = await Promise.all([
+        loadLocalDataset(LOCAL_WORKSPACE_ID),
+        loadLocalProductPhotos(LOCAL_WORKSPACE_ID),
+      ]);
+      if (cancelled) return;
+
+      setProductPhotos(photos);
+      if (bundle) {
+        setSnapshot(bundle.snapshot);
+        setProducts(bundle.products);
+        setSales(bundle.sales);
+        setMovements(bundle.movements);
+      } else {
+        setSnapshot(null);
+        setProducts([]);
+        setSales([]);
+        setMovements([]);
+      }
+
+      if (desktopMode && loadedPrefs.driveFolderId) {
+        try {
+          const scan = await scanDesktopFolder(loadedPrefs.driveFolderId);
+          if (!cancelled) setFolderDbfPreview(scan.dbfFiles);
+        } catch {
+          // Folder may have been moved or unplugged; user can pick a new folder in Local Sync
         }
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingData(false);
-      });
+      }
+    })().finally(() => {
+      if (!cancelled) setIsLoadingData(false);
+    });
 
     return () => {
       cancelled = true;
     };
-  }, [needsAuth, user?.uid]);
+  }, [desktopMode]);
 
   const activePrefs = useMemo(
-    () => preferences ?? buildDefaultPreferences(user?.uid ?? 'local'),
-    [preferences, user?.uid]
+    () => preferences ?? buildDefaultPreferences(LOCAL_WORKSPACE_ID),
+    [preferences]
   );
 
-  const persistPreferences = useCallback(
-    async (next: UserPreferences) => {
-      if (!user?.uid) return;
-      setPreferences(next);
-      saveLocalPreferences(user.uid, next);
-    },
-    [user?.uid]
-  );
+  const persistPreferences = useCallback(async (next: UserPreferences) => {
+    setPreferences(next);
+    saveLocalPreferences(LOCAL_WORKSPACE_ID, next);
+  }, []);
 
-  // Core parser + normalizer + local IndexedDB saver shared by Drive sync & local DBF import
+  // Core parser + normalizer + local IndexedDB saver shared by local folder sync & manual DBF import
   const processAndPersistTables = useCallback(
     async (params: {
       trigger: SyncTrigger;
@@ -348,9 +264,8 @@ function WorkspaceApp() {
       poHiBuf?: { buffer: ArrayBuffer; name: string; modifiedTime: string };
       prefsSnapshot: UserPreferences;
     }) => {
-      if (!user?.uid) return;
       const startTime = performance.now();
-      const uid = user.uid;
+      const uid = LOCAL_WORKSPACE_ID;
 
       let nextProducts = products;
       let nextSales = sales;
@@ -482,98 +397,114 @@ function WorkspaceApp() {
       setSyncLogs(logs);
       showToast(summaryMsg);
     },
-    [user?.uid, products, sales, movements, snapshot, persistPreferences, showToast]
+    [products, sales, movements, snapshot, persistPreferences, showToast]
   );
 
-  // Sync from Google Drive folder
-  const syncFromDrive = useCallback(
+  // Sync from linked local folder (Windows Desktop native folder or browser File System Access folder)
+  const syncFromLocalFolder = useCallback(
     async (
       trigger: 'drive_manual' | 'drive_auto' = 'drive_manual',
-      overrideFolder?: { id: string; name: string },
+      overrideFolderPath?: string,
       onlyIfModified = false
     ) => {
-      if (!user?.uid) return;
-      const folderId = overrideFolder?.id ?? activePrefs.driveFolderId;
-      const folderName = overrideFolder?.name ?? activePrefs.driveFolderName;
+      const targetDesktopPath = overrideFolderPath ?? activePrefs.driveFolderId;
 
-      if (!folderId) {
+      if (desktopMode) {
+        if (!targetDesktopPath) {
+          setActiveTab('sync');
+          showToast('Choose a local Microbiz folder first.');
+          return;
+        }
+      } else if (!browserFolderRef.current) {
         setActiveTab('sync');
-        showToast('Select a Google Drive folder first.');
+        showToast('Choose a local folder or select .dbf files first.');
         return;
       }
 
-      let activeToken = token;
-      if (!activeToken) {
-        if (trigger === 'drive_auto') {
-          return;
-        }
-        try {
-          setSyncProgressMsg('Refreshing Google Drive access...');
-          const authResult = await googleSignIn(user.email ?? undefined);
-          if (!authResult?.accessToken) {
-            return;
-          }
-          activeToken = authResult.accessToken;
-          setToken(activeToken);
-          setDriveBannerError(null);
-        } catch {
-          setSyncProgressMsg(null);
-          setDriveBannerError('Google Drive sign-in was cancelled or blocked. Please allow pop-ups and try again.');
-          return;
-        }
-      }
-
       setIsSyncing(true);
-      setDriveBannerError(null);
-      setSyncProgressMsg(`Scanning "${folderName}" in Google Drive...`);
+      setSyncBannerError(null);
+      setSyncProgressMsg('Scanning local folder for DBF files...');
 
       try {
-        const dbfFiles = await listDbfFilesInFolder(activeToken, folderId);
-        const { productFile, invoiceFile, poHiFile } = matchScanCountFiles(dbfFiles);
+        let folderId = targetDesktopPath;
+        let folderName = activePrefs.driveFolderName || 'Local Folder';
+        let productBuf: { buffer: ArrayBuffer; name: string; modifiedTime: string } | undefined;
+        let invoiceBuf: { buffer: ArrayBuffer; name: string; modifiedTime: string } | undefined;
+        let poHiBuf: { buffer: ArrayBuffer; name: string; modifiedTime: string } | undefined;
 
-        if (!productFile && !invoiceFile && !poHiFile) {
+        if (desktopMode) {
+          const scan = await scanDesktopFolder(targetDesktopPath);
+          setFolderDbfPreview(scan.dbfFiles);
+          folderId = scan.folderPath;
+          folderName = scan.folderName;
+
+          if (onlyIfModified && snapshot) {
+            const findMeta = (exact: string[], fallback?: string) => {
+              for (const e of exact) {
+                const hit = scan.dbfFiles.find((f) => f.name.toLowerCase() === e);
+                if (hit) return hit;
+              }
+              return fallback
+                ? scan.dbfFiles.find((f) => f.name.toLowerCase().includes(fallback))
+                : undefined;
+            };
+            const pInfo = findMeta(['product.dbf', 'products.dbf'], 'product');
+            const iInfo = findMeta(['invoice.dbf', 'invoices.dbf'], 'invoice');
+            const mInfo =
+              findMeta(['po_hi.dbf', 'pohi.dbf', 'po-hi.dbf'], 'po_hi') ??
+              findMeta([], 'pohi');
+            const sameFile = (
+              info: LocalDbfFileInfo | undefined,
+              meta: DbfFileMeta
+            ) => !info || (info.modifiedTime === meta.modifiedTime && info.size === meta.size);
+
+            if (
+              sameFile(pInfo, snapshot.productFileMeta) &&
+              sameFile(iInfo, snapshot.invoiceFileMeta) &&
+              sameFile(mInfo, snapshot.poHiFileMeta)
+            ) {
+              return;
+            }
+          }
+
+          setSyncProgressMsg(`Reading DBF files from ${scan.folderName}...`);
+          const read = await readDesktopDbfFiles(targetDesktopPath);
+          productBuf = read.product;
+          invoiceBuf = read.invoice;
+          poHiBuf = read.poHi;
+        } else if (browserFolderRef.current) {
+          setSyncProgressMsg(`Reading DBF files from "${browserFolderRef.current.name}"...`);
+          const { result, dbfFiles } = await readBrowserFolderDbfs(browserFolderRef.current);
+          setFolderDbfPreview(dbfFiles);
+          folderId = result.folderPath;
+          folderName = result.folderName;
+
+          if (onlyIfModified && snapshot) {
+            const samePayload = (
+              payload: { modifiedTime: string; size: number } | undefined,
+              meta: DbfFileMeta
+            ) =>
+              !payload ||
+              (payload.modifiedTime === meta.modifiedTime && payload.size === meta.size);
+            if (
+              samePayload(result.product, snapshot.productFileMeta) &&
+              samePayload(result.invoice, snapshot.invoiceFileMeta) &&
+              samePayload(result.poHi, snapshot.poHiFileMeta)
+            ) {
+              return;
+            }
+          }
+
+          productBuf = result.product;
+          invoiceBuf = result.invoice;
+          poHiBuf = result.poHi;
+        }
+
+        if (!productBuf && !invoiceBuf && !poHiBuf) {
           throw new Error(
             `No product.dbf, invoice.dbf, or po_hi.dbf files were found inside "${folderName}".`
           );
         }
-
-        if (onlyIfModified && snapshot) {
-          const sameFile = (file: { modifiedTime?: string; size?: string } | null, meta: DbfFileMeta) =>
-            !file ||
-            (file.modifiedTime === meta.modifiedTime &&
-              (file.size === undefined || Number(file.size) === meta.size));
-          const prodSame = sameFile(productFile, snapshot.productFileMeta);
-          const invSame = sameFile(invoiceFile, snapshot.invoiceFileMeta);
-          const poSame = sameFile(poHiFile, snapshot.poHiFileMeta);
-          if (prodSame && invSame && poSame) {
-            return;
-          }
-        }
-
-        setSyncProgressMsg('Downloading DBF files from Google Drive...');
-        const [productBuf, invoiceBuf, poHiBuf] = await Promise.all([
-          productFile
-            ? downloadDriveFileBuffer(activeToken, productFile.id).then((buffer) => ({
-                buffer,
-                name: productFile.name,
-                modifiedTime: productFile.modifiedTime ?? '',
-              }))
-            : Promise.resolve(undefined),
-          invoiceFile
-            ? downloadDriveFileBuffer(activeToken, invoiceFile.id).then((buffer) => ({
-                buffer,
-                name: invoiceFile.name,
-                modifiedTime: invoiceFile.modifiedTime ?? '',
-              }))
-            : Promise.resolve(undefined),
-          poHiFile
-            ? downloadDriveFileBuffer(activeToken, poHiFile.id).then((buffer) => ({
-                buffer,
-                name: poHiFile.name,
-                modifiedTime: poHiFile.modifiedTime ?? '',
-              }))
-            : Promise.resolve(undefined),
-        ]);
 
         await processAndPersistTables({
           trigger,
@@ -589,51 +520,83 @@ function WorkspaceApp() {
           },
         });
       } catch (err) {
-        if (err instanceof DriveAuthExpiredError) {
-          clearCachedAccessToken();
-          setToken(null);
-          setDriveBannerError(err.message);
-        } else {
-          const msg = err instanceof Error ? err.message : 'Drive sync failed.';
-          setDriveBannerError(msg);
-          const logs = appendLocalSyncLog({
-            uid: user.uid,
-            trigger,
-            status: 'error',
-            folderName: folderName || 'Google Drive',
-            productRows: 0,
-            invoiceRows: 0,
-            poHiRows: 0,
-            durationMs: 0,
-            message: msg,
-          });
-          setSyncLogs(logs);
-        }
+        const msg = err instanceof Error ? err.message : 'Local folder sync failed.';
+        setSyncBannerError(msg);
+        const logs = appendLocalSyncLog({
+          uid: LOCAL_WORKSPACE_ID,
+          trigger,
+          status: 'error',
+          folderName: activePrefs.driveFolderName || 'Local Folder',
+          productRows: 0,
+          invoiceRows: 0,
+          poHiRows: 0,
+          durationMs: 0,
+          message: msg,
+        });
+        setSyncLogs(logs);
       } finally {
         setIsSyncing(false);
         setSyncProgressMsg(null);
       }
     },
-    [user?.uid, activePrefs, token, snapshot, processAndPersistTables, showToast]
+    [desktopMode, activePrefs, snapshot, processAndPersistTables, showToast]
   );
 
-  // Automatic scheduled Google Drive polling while tab is open
+  const handleChooseLocalFolder = useCallback(async () => {
+    setSyncBannerError(null);
+    try {
+      if (desktopMode) {
+        const picked = await pickDesktopFolder();
+        if (!picked) return;
+        setFolderDbfPreview(picked.dbfFiles);
+        await persistPreferences({
+          ...activePrefs,
+          driveFolderId: picked.folderPath,
+          driveFolderName: picked.folderName,
+        });
+        await syncFromLocalFolder('drive_manual', picked.folderPath);
+      } else {
+        const handle = await pickBrowserFolder();
+        if (!handle) return;
+        browserFolderRef.current = handle;
+        setHasBrowserFolderHandle(true);
+        await persistPreferences({
+          ...activePrefs,
+          driveFolderId: handle.name,
+          driveFolderName: handle.name,
+        });
+        await syncFromLocalFolder('drive_manual', handle.name);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not open folder picker. Use the file selector below to pick your .dbf files directly.';
+      setSyncBannerError(msg);
+    }
+  }, [desktopMode, activePrefs, persistPreferences, syncFromLocalFolder]);
+
+  // Automatic scheduled local folder polling while app is open
+  const canAutoSyncFolder = desktopMode
+    ? Boolean(activePrefs.driveFolderId)
+    : hasBrowserFolderHandle;
+
   useEffect(() => {
-    if (needsAuth || !token || !activePrefs.driveFolderId || activePrefs.autoSyncMinutes <= 0) {
+    if (!canAutoSyncFolder || activePrefs.autoSyncMinutes <= 0) {
       return;
     }
     const intervalMs = Math.max(1, activePrefs.autoSyncMinutes) * 60 * 1000;
     const id = window.setInterval(() => {
       if (!isSyncing) {
-        void syncFromDrive('drive_auto', undefined, true);
+        void syncFromLocalFolder('drive_auto', undefined, true);
       }
     }, intervalMs);
     return () => window.clearInterval(id);
-  }, [needsAuth, token, activePrefs.driveFolderId, activePrefs.autoSyncMinutes, isSyncing, syncFromDrive]);
+  }, [canAutoSyncFolder, activePrefs.autoSyncMinutes, isSyncing, syncFromLocalFolder]);
 
   const handleUploadLocalDbfs = async (fileList: FileList) => {
     setIsSyncing(true);
-    setDriveBannerError(null);
+    setSyncBannerError(null);
     try {
       const files = Array.from(fileList);
       const findMatch = (target: string, fallback: string) =>
@@ -682,7 +645,7 @@ function WorkspaceApp() {
         prefsSnapshot: activePrefs,
       });
     } catch (err) {
-      setDriveBannerError(err instanceof Error ? err.message : 'Local DBF parse failed.');
+      setSyncBannerError(err instanceof Error ? err.message : 'Local DBF parse failed.');
     } finally {
       setIsSyncing(false);
       setSyncProgressMsg(null);
@@ -823,15 +786,14 @@ function WorkspaceApp() {
 
   const handleSaveProductPhoto = useCallback(
     async (sku: string, dataUrl: string | null) => {
-      if (!user?.uid) return;
       const skuKey = normalizeSkuKey(sku);
       if (!skuKey) return;
 
       if (dataUrl) {
-        await saveLocalProductPhoto(user.uid, skuKey, dataUrl);
+        await saveLocalProductPhoto(LOCAL_WORKSPACE_ID, skuKey, dataUrl);
         setProductPhotos((prev) => ({ ...prev, [skuKey]: dataUrl }));
       } else {
-        await deleteLocalProductPhoto(user.uid, skuKey);
+        await deleteLocalProductPhoto(LOCAL_WORKSPACE_ID, skuKey);
         setProductPhotos((prev) => {
           if (!(skuKey in prev)) return prev;
           const next = { ...prev };
@@ -840,7 +802,7 @@ function WorkspaceApp() {
         });
       }
     },
-    [user?.uid]
+    []
   );
 
   const handleResetProductOverride = useCallback(
@@ -1151,7 +1113,7 @@ function WorkspaceApp() {
     };
     await persistPreferences(nextPrefs);
 
-    if (user?.uid && (raw.product || raw.invoice || raw.poHi)) {
+    if (raw.product || raw.invoice || raw.poHi) {
       const nextProducts = raw.product ? normalizeProducts(raw.product, resolvedProdMap) : products;
       const lookup = new Map<string, ProductRecord>();
       for (const p of nextProducts) lookup.set(p.sku.toUpperCase(), p);
@@ -1159,8 +1121,8 @@ function WorkspaceApp() {
       const nextMovements = raw.poHi ? normalizeMovements(raw.poHi, resolvedPoMap, lookup) : movements;
 
       const updatedSnapshot = await saveLocalDataset({
-        uid: user.uid,
-        trigger: snapshot?.syncTrigger ?? 'drive_manual',
+        uid: LOCAL_WORKSPACE_ID,
+        trigger: snapshot?.syncTrigger ?? 'local_upload',
         folderId: nextPrefs.driveFolderId,
         folderName: nextPrefs.driveFolderName || 'Remapped Dataset',
         productFileMeta: snapshot?.productFileMeta ?? EMPTY_FILE_META,
@@ -1176,13 +1138,12 @@ function WorkspaceApp() {
       setMovements(nextMovements);
       showToast('Column mappings saved and records re-normalized.');
     } else if (
-      user?.uid &&
-      ((productMapping.liquorType === DBF_MAPPING_NONE && products.some((p) => p.liquorType)) ||
-        (productMapping.retailPrice === DBF_MAPPING_NONE && products.some((p) => p.retailPrice > 0)) ||
-        (productMapping.nightPrice === DBF_MAPPING_NONE && products.some((p) => (p.nightPrice || 0) > 0)) ||
-        (invoiceMapping.unitPrice === DBF_MAPPING_NONE && sales.some((s) => s.unitPrice > 0)) ||
-        (invoiceMapping.custNum === DBF_MAPPING_NONE && sales.some((s) => Boolean(s.custNum) || s.saleShift === 'day')) ||
-        (invoiceMapping.time === DBF_MAPPING_NONE && sales.some((s) => Boolean(s.time))))
+      (productMapping.liquorType === DBF_MAPPING_NONE && products.some((p) => p.liquorType)) ||
+      (productMapping.retailPrice === DBF_MAPPING_NONE && products.some((p) => p.retailPrice > 0)) ||
+      (productMapping.nightPrice === DBF_MAPPING_NONE && products.some((p) => (p.nightPrice || 0) > 0)) ||
+      (invoiceMapping.unitPrice === DBF_MAPPING_NONE && sales.some((s) => s.unitPrice > 0)) ||
+      (invoiceMapping.custNum === DBF_MAPPING_NONE && sales.some((s) => Boolean(s.custNum) || s.saleShift === 'day')) ||
+      (invoiceMapping.time === DBF_MAPPING_NONE && sales.some((s) => Boolean(s.time)))
     ) {
       const clearLiquor = productMapping.liquorType === DBF_MAPPING_NONE;
       const clearProdDay = productMapping.retailPrice === DBF_MAPPING_NONE;
@@ -1206,8 +1167,8 @@ function WorkspaceApp() {
         ...(clearInvTime ? { time: undefined } : {}),
       }));
       const updatedSnapshot = await saveLocalDataset({
-        uid: user.uid,
-        trigger: snapshot?.syncTrigger ?? 'drive_manual',
+        uid: LOCAL_WORKSPACE_ID,
+        trigger: snapshot?.syncTrigger ?? 'local_upload',
         folderId: nextPrefs.driveFolderId,
         folderName: nextPrefs.driveFolderName || 'Remapped Dataset',
         productFileMeta: snapshot?.productFileMeta ?? EMPTY_FILE_META,
@@ -1331,27 +1292,6 @@ function WorkspaceApp() {
     return dateFilter.preset.toUpperCase();
   }, [dateFilter.preset, dateBounds, formattedSales]);
 
-  if (isCheckingAuth) {
-    return (
-      <div className="min-h-screen bg-slate-200/75 flex items-center justify-center">
-        <div className="text-center space-y-3">
-          <div className="w-7 h-7 border-2 border-slate-300 border-t-blue-700 rounded-full animate-spin mx-auto" />
-          <p className="text-xs font-medium text-slate-500">Checking Google session...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (needsAuth) {
-    return (
-      <SignedOutLanding
-        onSignIn={handleLogin}
-        isSigningIn={isLoggingIn}
-        notice={authNotice}
-      />
-    );
-  }
-
   const syncedTimeLabel = snapshot?.syncedAtIso
     ? `Synced ${new Date(snapshot.syncedAtIso).toLocaleTimeString('en-US', {
         hour: 'numeric',
@@ -1373,7 +1313,7 @@ function WorkspaceApp() {
               <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 min-w-0">
                 <span className="text-slate-300">|</span>
                 {activePrefs.driveFolderName && (
-                  <span className="truncate max-w-[200px]" title={activePrefs.driveFolderName}>
+                  <span className="truncate max-w-[240px]" title={activePrefs.driveFolderId || activePrefs.driveFolderName}>
                     {activePrefs.driveFolderName}
                   </span>
                 )}
@@ -1388,44 +1328,29 @@ function WorkspaceApp() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            <PWAInstallButton
-              variant="header"
-              onInstalled={() => showToast('Sales for Microbiz installed on this device.')}
-            />
+            {!desktopMode && (
+              <PWAInstallButton
+                variant="header"
+                onInstalled={() => showToast('Sales for Microbiz installed on this device.')}
+              />
+            )}
 
             <button
               type="button"
               disabled={isSyncing}
               onClick={() => {
-                if (!activePrefs.driveFolderId) {
-                  setActiveTab('sync');
+                if (canAutoSyncFolder) {
+                  void syncFromLocalFolder('drive_manual');
                 } else {
-                  void syncFromDrive('drive_manual');
+                  setActiveTab('sync');
                 }
               }}
               className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
               <span>
-                {isSyncing ? 'Syncing...' : activePrefs.driveFolderId ? 'Sync Now' : 'Connect Drive'}
+                {isSyncing ? 'Syncing...' : canAutoSyncFolder ? 'Sync Now' : 'Load DBF Files'}
               </span>
-            </button>
-
-            <div className="hidden xl:flex flex-col items-end text-[11px] leading-tight pl-2 border-l border-slate-200 max-w-[180px]">
-              <span className="font-semibold text-slate-700 truncate max-w-full">
-                {user?.displayName || 'Workspace Owner'}
-              </span>
-              <span className="text-slate-400 truncate max-w-full">{user?.email}</span>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              title={`Sign out (${user?.email || 'Workspace Owner'})`}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Sign Out</span>
             </button>
           </div>
         </div>
@@ -1462,33 +1387,22 @@ function WorkspaceApp() {
 
       {/* Main Content Viewport */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Inline Drive Error / Token Expiry Recovery Banner */}
-        {driveBannerError && (
+        {/* Inline Sync Error Banner */}
+        {syncBannerError && (
           <div className="max-w-[1600px] w-full mx-auto px-4 sm:px-6 mt-4">
             <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-red-900">
               <div className="flex items-center gap-2.5">
                 <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
-                <span>{driveBannerError}</span>
+                <span>{syncBannerError}</span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {!token && (
-                  <button
-                    type="button"
-                    onClick={handleReconnectDrive}
-                    className="px-3 py-1.5 font-semibold text-white bg-red-700 hover:bg-red-800 rounded-md whitespace-nowrap"
-                  >
-                    Reconnect Google Drive
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setDriveBannerError(null)}
-                  className="p-1 text-red-600 hover:text-red-900"
-                  aria-label="Dismiss error"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setSyncBannerError(null)}
+                className="p-1 text-red-600 hover:text-red-900"
+                aria-label="Dismiss error"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           </div>
         )}
@@ -1583,22 +1497,16 @@ function WorkspaceApp() {
 
           {activeTab === 'sync' && (
             <DriveSyncView
-              accessToken={token}
+              isDesktopApp={desktopMode}
+              canSyncLinkedFolder={canAutoSyncFolder}
+              folderDbfFiles={folderDbfPreview}
               preferences={activePrefs}
               snapshot={snapshot}
               syncLogs={syncLogs}
               isSyncing={isSyncing}
               syncProgressMsg={syncProgressMsg}
-              onReconnectDrive={handleReconnectDrive}
-              onSelectDriveFolder={async (folderId, folderName) => {
-                await persistPreferences({
-                  ...activePrefs,
-                  driveFolderId: folderId,
-                  driveFolderName: folderName,
-                });
-                await syncFromDrive('drive_manual', { id: folderId, name: folderName });
-              }}
-              onSyncNow={() => syncFromDrive('drive_manual')}
+              onChooseLocalFolder={handleChooseLocalFolder}
+              onSyncNow={() => syncFromLocalFolder('drive_manual')}
               onUploadLocalDbfs={handleUploadLocalDbfs}
               onSaveSettings={handleSaveSettings}
               onRemapColumns={handleRemapColumns}

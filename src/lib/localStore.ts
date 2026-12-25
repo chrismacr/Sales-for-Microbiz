@@ -189,6 +189,64 @@ function sanitizeDeletedSkus(raw: unknown): string[] {
   return out;
 }
 
+export const LOCAL_WORKSPACE_ID = 'local';
+
+/**
+ * If this browser previously stored local preferences/dataset under a Firebase UID,
+ * copy them into the single local-only workspace key ('local') so no data is lost.
+ */
+export async function migrateLegacyLocalWorkspace(targetUid = LOCAL_WORKSPACE_ID): Promise<void> {
+  try {
+    const targetPrefsKey = `${PREFS_KEY_PREFIX}${targetUid}`;
+    if (window.localStorage.getItem(targetPrefsKey)) return;
+
+    let legacyUid: string | null = null;
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(PREFS_KEY_PREFIX) && k !== targetPrefsKey) {
+        legacyUid = k.slice(PREFS_KEY_PREFIX.length);
+        break;
+      }
+    }
+    if (!legacyUid) return;
+
+    const legacyPrefs = window.localStorage.getItem(`${PREFS_KEY_PREFIX}${legacyUid}`);
+    if (legacyPrefs) {
+      window.localStorage.setItem(targetPrefsKey, legacyPrefs);
+    }
+    const legacyLogs = window.localStorage.getItem(`${LOGS_KEY_PREFIX}${legacyUid}`);
+    if (legacyLogs && !window.localStorage.getItem(`${LOGS_KEY_PREFIX}${targetUid}`)) {
+      window.localStorage.setItem(`${LOGS_KEY_PREFIX}${targetUid}`, legacyLogs);
+    }
+
+    const legacyDataset = await loadLocalDataset(legacyUid);
+    if (legacyDataset) {
+      const existingTarget = await loadLocalDataset(targetUid);
+      if (!existingTarget) {
+        await saveLocalDataset({
+          uid: targetUid,
+          trigger: legacyDataset.snapshot.syncTrigger,
+          folderId: legacyDataset.snapshot.folderId,
+          folderName: legacyDataset.snapshot.folderName,
+          productFileMeta: legacyDataset.snapshot.productFileMeta,
+          invoiceFileMeta: legacyDataset.snapshot.invoiceFileMeta,
+          poHiFileMeta: legacyDataset.snapshot.poHiFileMeta,
+          products: legacyDataset.products,
+          sales: legacyDataset.sales,
+          movements: legacyDataset.movements,
+        });
+      }
+    }
+
+    const legacyPhotos = await loadLocalProductPhotos(legacyUid);
+    for (const [sku, dataUrl] of Object.entries(legacyPhotos)) {
+      await saveLocalProductPhoto(targetUid, sku, dataUrl);
+    }
+  } catch {
+    // Non-fatal; workspace starts fresh if storage cannot be migrated
+  }
+}
+
 export function buildDefaultPreferences(uid: string): UserPreferences {
   return {
     ownerId: uid,

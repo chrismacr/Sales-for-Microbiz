@@ -1119,7 +1119,7 @@ export function StockLevelsView({
       <div className="bg-white border border-slate-200 rounded-xl p-12 text-center max-w-2xl mx-auto mt-8">
         <h2 className="text-xl font-bold text-slate-900 mb-2">No inventory synced yet</h2>
         <p className="text-sm text-slate-600 leading-relaxed mb-6">
-          Select your Microbiz Google Drive folder containing{' '}
+          Select your local Microbiz folder containing{' '}
           <span className="font-mono text-slate-800">product.dbf</span>,{' '}
           <span className="font-mono text-slate-800">invoice.dbf</span>, and{' '}
           <span className="font-mono text-slate-800">po_hi.dbf</span> to populate real-time stock
@@ -1131,7 +1131,7 @@ export function StockLevelsView({
           className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap"
         >
           <FolderSync className="w-4 h-4" />
-          Connect Google Drive Folder
+          Open Local Sync
         </button>
       </div>
     );

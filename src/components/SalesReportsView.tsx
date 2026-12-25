@@ -829,7 +829,7 @@ export function SalesReportsView({
       <div className="bg-white border border-slate-200 rounded-xl p-12 text-center max-w-2xl mx-auto mt-8">
         <h2 className="text-xl font-bold text-slate-900 mb-2">No sales data available</h2>
         <p className="text-sm text-slate-600 leading-relaxed mb-6">
-          Sync your Google Drive folder containing{' '}
+          Sync your local Microbiz folder containing{' '}
           <span className="font-mono text-slate-800">invoice.dbf</span> and{' '}
           <span className="font-mono text-slate-800">product.dbf</span> to generate sales trends,
           category &amp; vendor breakdowns, monthly comparisons, and slow-mover reports.
@@ -850,7 +850,7 @@ export function SalesReportsView({
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg"
           >
             <FolderSync className="w-4 h-4" />
-            Configure Drive Sync
+            Configure Local Sync
           </button>
         </div>
       </div>
