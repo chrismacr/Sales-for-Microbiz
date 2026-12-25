@@ -1,0 +1,48 @@
+{
+  "name": "sales-for-microbiz-desktop",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Windows desktop installer wrapper for Sales for Microbiz",
+  "main": "main.cjs",
+  "scripts": {
+    "prepare:dist": "node prepare-dist.mjs",
+    "start": "electron .",
+    "dist:win": "node prepare-dist.mjs && electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.salesformicrobiz.desktop",
+    "productName": "Sales for Microbiz",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "app-dist/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Sales for Microbiz",
+      "artifactName": "Sales-for-Microbiz-Setup-${version}.exe"
+    }
+  }
+}

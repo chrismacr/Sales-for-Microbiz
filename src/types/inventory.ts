@@ -1,0 +1,332 @@
+export type ActiveTab = 'stock' | 'ordering' | 'sales' | 'abc' | 'transfers' | 'sync' | 'settings';
+
+export type SyncTrigger = 'drive_manual' | 'drive_auto' | 'local_upload';
+export type SyncStatus = 'success' | 'partial' | 'error';
+
+export type AbcTier = 'A' | 'B' | 'C';
+export type SaleShift = 'day' | 'night';
+export type StockHealth = 'in_stock' | 'low_stock' | 'out_of_stock' | 'negative';
+export type MovementDirection = 'received' | 'transfer_out';
+export type VendorType = 'supplier' | 'department' | 'breakage' | 'theft';
+
+export const VENDOR_TYPE_META: Record<
+  VendorType,
+  { label: string; shortLabel: string; description: string; isLoss: boolean }
+> = {
+  supplier: {
+    label: 'Supplier',
+    shortLabel: 'Supplier',
+    description: 'Vendor where products are purchased',
+    isLoss: false,
+  },
+  department: {
+    label: 'Department (At Cost)',
+    shortLabel: 'Department',
+    description: 'Bar or restaurant receiving items at cost',
+    isLoss: false,
+  },
+  breakage: {
+    label: 'Breakage (Loss)',
+    shortLabel: 'Breakage',
+    description: 'Inventory loss due to breakage or spoilage',
+    isLoss: true,
+  },
+  theft: {
+    label: 'Theft (Loss)',
+    shortLabel: 'Theft',
+    description: 'Inventory loss due to theft or shrinkage',
+    isLoss: true,
+  },
+};
+
+export const LIQUOR_TYPES = [
+  'Vodka',
+  'Whiskey / Bourbon',
+  'Scotch',
+  'Rye Whiskey',
+  'Irish Whiskey',
+  'Tequila / Mezcal',
+  'Rum',
+  'Gin',
+  'Brandy / Cognac',
+  'Liqueur / Cordial',
+  'Red Wine',
+  'White Wine',
+  'Rosé / Sparkling',
+  'Beer / Cider',
+  'RTD / Seltzer',
+  'Non-Alcoholic / Mixer',
+  'Other',
+] as const;
+
+export interface LinkedSkuRef {
+  sku: string;
+  name: string;
+  onHand: number;
+}
+
+export interface ProductRecord {
+  sku: string;
+  name: string;
+  liquorType: string;
+  category: string;
+  vendorId: string;
+  vendor: string;
+  onHand: number;
+  unitCost: number;
+  retailPrice: number; // Daytime Price
+  nightPrice: number; // Nighttime Price (used for default calculations)
+  reorderPoint: number;
+  caseSize?: number;
+  upc: string;
+  alternateSkus?: string[];
+  discontinued?: boolean;
+}
+
+export interface ProductOverride {
+  name?: string;
+  liquorType?: string;
+  category?: string;
+  vendorId?: string;
+  vendor?: string;
+  onHand?: number;
+  unitCost?: number;
+  retailPrice?: number;
+  nightPrice?: number;
+  reorderPoint?: number;
+  caseSize?: number;
+  upc?: string;
+  alternateSkus?: string[];
+  discontinued?: boolean;
+}
+
+export interface SalesRecord {
+  invoiceNo: string;
+  date: string; // YYYY-MM-DD
+  time?: string; // HH:MM:SS (24-hour, optional from invoice.dbf)
+  sku: string;
+  name: string;
+  qty: number;
+  unitPrice: number; // Sold unit price from invoice.dbf
+  nightPrice?: number; // Legacy optional field for backward compatibility with cached snapshots
+  revenue: number;
+  unitCost: number;
+  cost: number;
+  clerk: string;
+  custNum?: string;
+  saleShift?: SaleShift;
+}
+
+export interface MovementRecord {
+  poNo: string;
+  date: string; // YYYY-MM-DD
+  sku: string;
+  name: string;
+  qty: number; // positive = received from vendor, negative = transferred to restaurant/bar
+  unitCost: number;
+  extCost: number;
+  vendorId: string; // Vendor ID matched in po_hi.dbf
+  source: string; // vendor or destination name
+  note: string;
+}
+
+export interface ProductFieldMapping {
+  sku: string;
+  name: string;
+  liquorType: string;
+  category: string;
+  vendorId: string;
+  vendor: string;
+  onHand: string;
+  unitCost: string;
+  retailPrice: string;
+  nightPrice: string;
+  reorderPoint: string;
+  caseSize: string;
+  upc: string;
+}
+
+export interface InvoiceFieldMapping {
+  invoiceNo: string;
+  date: string;
+  time: string;
+  sku: string;
+  name: string;
+  qty: string;
+  unitPrice: string;
+  revenue: string;
+  unitCost: string;
+  clerk: string;
+  custNum: string;
+}
+
+export interface PoHiFieldMapping {
+  poNo: string;
+  date: string;
+  sku: string;
+  name: string;
+  qty: string;
+  unitCost: string;
+  extCost: string;
+  vendorId: string;
+  source: string;
+  note: string;
+}
+
+export interface DbfFileMeta {
+  name: string;
+  modifiedTime: string;
+  size: number;
+  rowCount: number;
+  columns: string[];
+}
+
+export interface UserPreferences {
+  ownerId: string;
+  driveFolderId: string;
+  driveFolderName: string;
+  autoSyncMinutes: number;
+  classAMaxPct: number;
+  classBMaxPct: number;
+  lowStockThreshold: number;
+  productMapping: ProductFieldMapping;
+  invoiceMapping: InvoiceFieldMapping;
+  poHiMapping: PoHiFieldMapping;
+  vendorTypes: Record<string, VendorType>;
+  vendorNames: Record<string, string>;
+  productOverrides: Record<string, ProductOverride>;
+  skuLinks: Record<string, string>; // OLD_SKU_UPPER -> PRIMARY_SKU_UPPER
+  liquorTypes: string[];
+  deletedSkus: string[]; // Uppercase SKU keys deleted by the user
+}
+
+export interface InventorySnapshotMeta {
+  ownerId: string;
+  syncTrigger: SyncTrigger;
+  folderId: string;
+  folderName: string;
+  productFileMeta: DbfFileMeta;
+  invoiceFileMeta: DbfFileMeta;
+  poHiFileMeta: DbfFileMeta;
+  productChunkCount: number;
+  salesChunkCount: number;
+  movementChunkCount: number;
+  totalSkus: number;
+  totalInventoryValue: number;
+  totalSalesRevenue: number;
+  totalReceivedUnits: number;
+  totalTransferOutUnits: number;
+  syncedAtIso: string;
+}
+
+export interface SyncLogEntry {
+  id: string;
+  ownerId: string;
+  trigger: SyncTrigger;
+  status: SyncStatus;
+  folderName: string;
+  productRows: number;
+  invoiceRows: number;
+  poHiRows: number;
+  durationMs: number;
+  message: string;
+  createdAtIso: string;
+}
+
+export interface DriveItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  modifiedTime?: string;
+  size?: string;
+}
+
+export interface EnrichedSkuItem extends ProductRecord {
+  alternateSkus: string[];
+  linkedItems: LinkedSkuRef[];
+  inventoryValue: number;
+  marginPct: number;
+  stockHealth: StockHealth;
+  salesUnits: number;
+  salesRevenue: number;
+  salesCogs: number;
+  grossProfit: number;
+  receivedUnits: number;
+  receivedCost: number;
+  transferOutUnits: number; // positive count of units sent out (all negative movements)
+  transferOutCost: number;
+  deptTransferOutUnits: number; // positive count of units transferred out to 'department' destinations
+  deptTransferOutCost: number;
+  abcTier: AbcTier;
+  revenueSharePct: number;
+  cumulativeRevenuePct: number;
+  turnoverRate: number; // annualized COGS / Inventory Value (or units ratio)
+  daysOnHand: number | null;
+}
+
+export interface ParsedDbfTable {
+  fileName: string;
+  columns: string[];
+  rows: Record<string, string | number | boolean | null>[];
+  deletedSkipped: number;
+  versionByte: number;
+}
+
+export interface DateRangeFilter {
+  preset: '24h' | '7d' | '30d' | '90d' | 'ytd' | 'all' | 'custom';
+  startDate: string; // YYYY-MM-DD or ''
+  endDate: string; // YYYY-MM-DD or ''
+}
+
+export const EMPTY_FILE_META: DbfFileMeta = {
+  name: '',
+  modifiedTime: '',
+  size: 0,
+  rowCount: 0,
+  columns: [],
+};
+
+export const DBF_MAPPING_NONE = '__none__';
+
+export const DEFAULT_PRODUCT_MAPPING: ProductFieldMapping = {
+  sku: '',
+  name: '',
+  liquorType: '',
+  category: '',
+  vendorId: '',
+  vendor: '',
+  onHand: '',
+  unitCost: '',
+  retailPrice: '',
+  nightPrice: '',
+  reorderPoint: '',
+  caseSize: '',
+  upc: '',
+};
+
+export const DEFAULT_INVOICE_MAPPING: InvoiceFieldMapping = {
+  invoiceNo: '',
+  date: '',
+  time: '',
+  sku: '',
+  name: '',
+  qty: '',
+  unitPrice: '',
+  revenue: '',
+  unitCost: '',
+  clerk: '',
+  custNum: '',
+};
+
+export const DEFAULT_POHI_MAPPING: PoHiFieldMapping = {
+  poNo: '',
+  date: '',
+  sku: '',
+  name: '',
+  qty: '',
+  unitCost: '',
+  extCost: '',
+  vendorId: '',
+  source: '',
+  note: '',
+};

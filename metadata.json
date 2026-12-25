@@ -1,0 +1,6 @@
+{
+  "name": "Sales for Microbiz",
+  "description": "Real-time inventory stock levels, ABC classification and turnover analytics, receiving and bar/restaurant transfer tracking, and exportable sales reports synced from Google Drive DBF files.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

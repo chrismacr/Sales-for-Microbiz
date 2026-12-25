@@ -1,0 +1,600 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Save,
+  Search,
+  Trash2,
+  Wine,
+  X,
+} from 'lucide-react';
+import { compareNatural, formatItemName, normalizeSkuKey } from '../lib/analytics';
+import type { EnrichedSkuItem, ProductRecord, UserPreferences } from '../types/inventory';
+
+interface SettingsViewProps {
+  preferences: UserPreferences;
+  items: EnrichedSkuItem[];
+  allProducts: ProductRecord[];
+  onAddLiquorType: (name: string) => Promise<void> | void;
+  onRenameLiquorType: (oldName: string, newName: string) => Promise<void> | void;
+  onDeleteLiquorType: (name: string, clearAssignedProducts: boolean) => Promise<void> | void;
+  onRestoreDefaultLiquorTypes: () => Promise<void> | void;
+  onRestoreDeletedSku: (sku: string) => Promise<void> | void;
+  onRestoreAllDeletedSkus: () => Promise<void> | void;
+  onSaveWorkspaceSettings: (updates: Partial<UserPreferences>) => Promise<void> | void;
+}
+
+export function SettingsView({
+  preferences,
+  items,
+  allProducts,
+  onAddLiquorType,
+  onRenameLiquorType,
+  onDeleteLiquorType,
+  onRestoreDefaultLiquorTypes,
+  onRestoreDeletedSku,
+  onRestoreAllDeletedSkus,
+  onSaveWorkspaceSettings,
+}: SettingsViewProps) {
+  // Liquor Type manager state
+  const [newTypeName, setNewTypeName] = useState('');
+  const [typeSearch, setTypeSearch] = useState('');
+  const [editingType, setEditingType] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [deletingType, setDeletingType] = useState<string | null>(null);
+  const [confirmRestore, setConfirmRestore] = useState(false);
+  const [typeError, setTypeError] = useState<string | null>(null);
+
+  // General workspace preferences state
+  const [autoSyncMinutes, setAutoSyncMinutes] = useState(preferences.autoSyncMinutes);
+  const [lowStockThreshold, setLowStockThreshold] = useState(preferences.lowStockThreshold);
+  const [classAMaxPct, setClassAMaxPct] = useState(preferences.classAMaxPct);
+  const [classBMaxPct, setClassBMaxPct] = useState(preferences.classBMaxPct);
+  const [isSavingGeneral, setIsSavingGeneral] = useState(false);
+
+  useEffect(() => {
+    setAutoSyncMinutes(preferences.autoSyncMinutes);
+    setLowStockThreshold(preferences.lowStockThreshold);
+    setClassAMaxPct(preferences.classAMaxPct);
+    setClassBMaxPct(preferences.classBMaxPct);
+  }, [
+    preferences.autoSyncMinutes,
+    preferences.lowStockThreshold,
+    preferences.classAMaxPct,
+    preferences.classBMaxPct,
+  ]);
+
+  // Count how many products are currently assigned to each liquor type (case-insensitive)
+  const productCountsByUpper = useMemo(() => {
+    const map = new Map<string, { label: string; count: number }>();
+    for (const item of items) {
+      const clean = (item.liquorType || '').trim();
+      if (!clean) continue;
+      const upper = clean.toUpperCase();
+      const prev = map.get(upper);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        map.set(upper, { label: clean, count: 1 });
+      }
+    }
+    return map;
+  }, [items]);
+
+  const productNameBySkuKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of allProducts) {
+      map.set(normalizeSkuKey(p.sku), formatItemName(p.name) || p.name);
+    }
+    return map;
+  }, [allProducts]);
+
+  const managedUpperSet = useMemo(
+    () => new Set(preferences.liquorTypes.map((lt) => lt.trim().toUpperCase())),
+    [preferences.liquorTypes]
+  );
+
+  // Liquor types present on synced/edited products that aren't in the managed preset list yet
+  const detectedUnmanaged = useMemo(() => {
+    const out: { label: string; count: number }[] = [];
+    for (const [upper, info] of productCountsByUpper.entries()) {
+      if (!managedUpperSet.has(upper)) {
+        out.push(info);
+      }
+    }
+    return out.sort((a, b) => compareNatural(a.label, b.label));
+  }, [productCountsByUpper, managedUpperSet]);
+
+  const filteredLiquorTypes = useMemo(() => {
+    const q = typeSearch.trim().toLowerCase();
+    const list = q
+      ? preferences.liquorTypes.filter((lt) => lt.toLowerCase().includes(q))
+      : preferences.liquorTypes;
+    return list;
+  }, [preferences.liquorTypes, typeSearch]);
+
+  const handleAddSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newTypeName.trim().slice(0, 60);
+    if (!clean) return;
+    if (managedUpperSet.has(clean.toUpperCase())) {
+      setTypeError(`"${clean}" is already in your liquor types list.`);
+      return;
+    }
+    setTypeError(null);
+    await onAddLiquorType(clean);
+    setNewTypeName('');
+  };
+
+  const startEdit = (lt: string) => {
+    setDeletingType(null);
+    setTypeError(null);
+    setEditingType(lt);
+    setEditDraft(lt);
+  };
+
+  const cancelEdit = () => {
+    setEditingType(null);
+    setEditDraft('');
+    setTypeError(null);
+  };
+
+  const saveEdit = async (oldName: string) => {
+    const clean = editDraft.trim().slice(0, 60);
+    if (!clean) {
+      setTypeError('Liquor type name cannot be empty.');
+      return;
+    }
+    const oldUpper = oldName.trim().toUpperCase();
+    const newUpper = clean.toUpperCase();
+    if (newUpper !== oldUpper && managedUpperSet.has(newUpper)) {
+      setTypeError(`"${clean}" already exists. Choose a different name.`);
+      return;
+    }
+    setTypeError(null);
+    if (clean !== oldName) {
+      await onRenameLiquorType(oldName, clean);
+    }
+    setEditingType(null);
+    setEditDraft('');
+  };
+
+  const handleDeleteClick = async (lt: string, assignedCount: number) => {
+    setEditingType(null);
+    setTypeError(null);
+    if (assignedCount === 0) {
+      await onDeleteLiquorType(lt, false);
+      setDeletingType(null);
+    } else {
+      setDeletingType(lt);
+    }
+  };
+
+  const handleSaveGeneral = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const safeA = Math.min(95, Math.max(10, Math.round(classAMaxPct)));
+    const safeB = Math.min(99, Math.max(safeA + 1, Math.round(classBMaxPct)));
+    setIsSavingGeneral(true);
+    try {
+      await onSaveWorkspaceSettings({
+        autoSyncMinutes,
+        lowStockThreshold: Math.max(0, Math.round(lowStockThreshold)),
+        classAMaxPct: safeA,
+        classBMaxPct: safeB,
+      });
+    } finally {
+      setIsSavingGeneral(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6 max-w-5xl">
+      {/* Section 1: Liquor Types Manager */}
+      <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-lg bg-blue-50 text-blue-700 border border-blue-100 shrink-0 mt-0.5">
+              <Wine className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Liquor Types</h2>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Manage the liquor types available when editing products. Renaming a type automatically
+                updates all products currently assigned to it.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-xs font-mono tabular-nums text-slate-500 px-2.5 py-1 bg-slate-100 rounded-md">
+              {preferences.liquorTypes.length} types
+            </span>
+            {confirmRestore ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onRestoreDefaultLiquorTypes();
+                    setConfirmRestore(false);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap"
+                >
+                  Confirm Restore
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRestore(false)}
+                  className="px-2 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmRestore(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Restore Defaults
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Add New Liquor Type + Search Bar */}
+        <div className="p-5 bg-slate-50/70 border-b border-slate-200 space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center gap-3">
+            <form onSubmit={handleAddSubmit} className="flex-1 flex items-center gap-2">
+              <input
+                type="text"
+                value={newTypeName}
+                onChange={(e) => {
+                  setNewTypeName(e.target.value);
+                  if (typeError) setTypeError(null);
+                }}
+                maxLength={60}
+                placeholder="Add new liquor type (e.g., Japanese Whisky, Amaro, Mezcal)..."
+                aria-label="New liquor type name"
+                className="flex-1 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!newTypeName.trim()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-45 whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                Add Type
+              </button>
+            </form>
+
+            <div className="relative md:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={typeSearch}
+                onChange={(e) => setTypeSearch(e.target.value)}
+                placeholder="Filter list..."
+                aria-label="Filter liquor types"
+                className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {typeError && (
+            <p className="text-xs font-medium text-red-700">{typeError}</p>
+          )}
+        </div>
+
+        {/* Detected from Products Callout (if any custom/DBF liquor types aren't saved yet) */}
+        {detectedUnmanaged.length > 0 && (
+          <div className="px-5 py-3.5 bg-amber-50/70 border-b border-amber-200 flex flex-col gap-2">
+            <p className="text-xs font-medium text-amber-900">
+              Found on synced products but not yet in your saved list:
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {detectedUnmanaged.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => void onAddLiquorType(item.label)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100/60 rounded-md transition-colors"
+                >
+                  <Plus className="w-3 h-3 text-amber-700" />
+                  <span>{item.label}</span>
+                  <span className="font-mono text-[11px] text-amber-700">({item.count})</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Managed Liquor Types List */}
+        {filteredLiquorTypes.length === 0 ? (
+          <div className="p-10 text-center text-sm text-slate-500">
+            {preferences.liquorTypes.length === 0
+              ? 'No liquor types configured yet. Add one above or click Restore Defaults.'
+              : `No liquor types match "${typeSearch}".`}
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {filteredLiquorTypes.map((lt) => {
+              const assignedCount = productCountsByUpper.get(lt.toUpperCase())?.count ?? 0;
+              const isEditing = editingType === lt;
+              const isConfirmingDelete = deletingType === lt;
+
+              return (
+                <div
+                  key={lt}
+                  className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                >
+                  {isEditing ? (
+                    <div className="flex-1 flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={editDraft}
+                        onChange={(e) => {
+                          setEditDraft(e.target.value);
+                          if (typeError) setTypeError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void saveEdit(lt);
+                          } else if (e.key === 'Escape') {
+                            cancelEdit();
+                          }
+                        }}
+                        maxLength={60}
+                        autoFocus
+                        className="flex-1 min-w-[200px] px-3 py-1.5 text-sm bg-white border border-blue-500 rounded-md text-slate-900 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void saveEdit(lt)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={cancelEdit}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-md"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="text-sm font-medium text-slate-900 truncate">{lt}</span>
+                        <span
+                          className={`text-xs font-mono tabular-nums px-2 py-0.5 rounded border whitespace-nowrap ${
+                            assignedCount > 0
+                              ? 'bg-slate-100 text-slate-700 border-slate-200'
+                              : 'bg-white text-slate-400 border-slate-200'
+                          }`}
+                        >
+                          {assignedCount} {assignedCount === 1 ? 'SKU' : 'SKUs'}
+                        </span>
+                      </div>
+
+                      {isConfirmingDelete ? (
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-slate-600">
+                            Assigned to {assignedCount} {assignedCount === 1 ? 'SKU' : 'SKUs'}:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onDeleteLiquorType(lt, false);
+                              setDeletingType(null);
+                            }}
+                            className="px-2.5 py-1 font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                          >
+                            Remove from List Only
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onDeleteLiquorType(lt, true);
+                              setDeletingType(null);
+                            }}
+                            className="px-2.5 py-1 font-semibold text-white bg-red-600 hover:bg-red-700 rounded-md whitespace-nowrap"
+                          >
+                            Remove &amp; Clear SKUs
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingType(null)}
+                            className="px-2 py-1 text-slate-500 hover:text-slate-900"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => startEdit(lt)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-md transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteClick(lt, assignedCount)}
+                            aria-label={`Delete ${lt}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-white border border-slate-200 hover:bg-red-50 hover:border-red-200 rounded-md transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Delete
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Section 2: General Inventory & Sync Defaults */}
+      <section className="bg-white border border-slate-200 rounded-lg shadow-xs p-5 space-y-4">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900">Inventory &amp; Sync Defaults</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Workspace-wide defaults for low-stock alerts, Google Drive auto-sync, and ABC revenue
+            classification cutoffs.
+          </p>
+        </div>
+
+        <form onSubmit={handleSaveGeneral} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label
+                htmlFor="settings-low-stock"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Default Low-Stock Threshold
+              </label>
+              <input
+                id="settings-low-stock"
+                type="number"
+                min={0}
+                max={100000}
+                value={lowStockThreshold}
+                onChange={(e) => setLowStockThreshold(Math.max(0, Number(e.target.value)))}
+                className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-auto-sync"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Auto-Sync Interval
+              </label>
+              <select
+                id="settings-auto-sync"
+                value={autoSyncMinutes}
+                onChange={(e) => setAutoSyncMinutes(Number(e.target.value))}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:border-blue-600 focus:outline-none"
+              >
+                <option value={0}>Manual only</option>
+                <option value={5}>Every 5 minutes</option>
+                <option value={15}>Every 15 minutes</option>
+                <option value={30}>Every 30 minutes</option>
+                <option value={60}>Every 60 minutes</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-abc-a"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Class A Revenue Cutoff (%)
+              </label>
+              <input
+                id="settings-abc-a"
+                type="number"
+                min={10}
+                max={95}
+                value={classAMaxPct}
+                onChange={(e) => setClassAMaxPct(Number(e.target.value))}
+                className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-abc-b"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Class B Revenue Cutoff (%)
+              </label>
+              <input
+                id="settings-abc-b"
+                type="number"
+                min={11}
+                max={99}
+                value={classBMaxPct}
+                onChange={(e) => setClassBMaxPct(Number(e.target.value))}
+                className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={isSavingGeneral}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-60"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {isSavingGeneral ? 'Saving...' : 'Save Workspace Defaults'}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Section 3: Deleted Products (shown only when items have been deleted) */}
+      {preferences.deletedSkus.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
+          <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Deleted Products</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Deleted items stay hidden across future Microbiz DBF syncs. Restore any item below if
+                needed.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void onRestoreAllDeletedSkus()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Restore All ({preferences.deletedSkus.length})
+            </button>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {preferences.deletedSkus.map((skuKey) => {
+              const name = productNameBySkuKey.get(skuKey);
+              return (
+                <div
+                  key={skuKey}
+                  className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70"
+                >
+                  <div className="min-w-0">
+                    <span className="font-mono text-xs font-semibold text-slate-800">{skuKey}</span>
+                    {name && (
+                      <span className="ml-2.5 text-sm text-slate-600 truncate">{name}</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void onRestoreDeletedSku(skuKey)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Restore
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

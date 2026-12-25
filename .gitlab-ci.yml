@@ -1,0 +1,52 @@
+stages:
+  - build
+  - package
+
+default:
+  cache:
+    key:
+      files:
+        - package-lock.json
+        - desktop/package-lock.json
+    paths:
+      - node_modules/
+      - desktop/node_modules/
+
+build-web:
+  stage: build
+  image: node:22-alpine
+  script:
+    - npm install
+    - npm run lint
+    - npm run build
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 day
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+build-windows-installer:
+  stage: package
+  image: electronuserland/builder:wine
+  needs:
+    - job: build-web
+      artifacts: true
+  script:
+    - cd desktop
+    - npm install
+    - npm run dist:win
+  artifacts:
+    name: "Sales-for-Microbiz-Windows-Installer-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - desktop/release/*.exe
+    expire_in: 30 days
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
