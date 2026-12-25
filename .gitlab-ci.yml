@@ -16,7 +16,7 @@ build-web:
   stage: build
   image: node:22-alpine
   script:
-    - npm install
+    - npm install --legacy-peer-deps
     - npm run lint
     - npm run build
   artifacts:
@@ -36,11 +36,12 @@ build-windows-installer:
     - job: build-web
       artifacts: true
   script:
+    - node desktop/set-version.mjs
     - cd desktop
-    - npm install
+    - npm install --legacy-peer-deps
     - npm run dist:win
   artifacts:
-    name: "Sales-for-Microbiz-Windows-Installer-${CI_COMMIT_REF_SLUG}"
+    name: "Sales-for-Microbiz-Windows-Installer-${CI_COMMIT_REF_SLUG}-${CI_PIPELINE_IID}"
     paths:
       - desktop/release/*.exe
     expire_in: 30 days

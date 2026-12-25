@@ -2,9 +2,22 @@ name: Build Windows Installer
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version (e.g. 1.0.1). Leave blank to auto-number from build run #.'
+        required: false
+        type: string
+      publish_release:
+        description: 'Publish a versioned GitHub Release with the .exe installer attached'
+        required: false
+        type: boolean
+        default: true
   push:
     tags:
       - 'v*'
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -18,23 +31,53 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Resolve installer version
+        id: version
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ inputs.version }}
+        run: node desktop/set-version.mjs
+
       - name: Install web app dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Build web app
         run: npm run build
 
       - name: Install desktop packager dependencies
         working-directory: desktop
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Build Windows NSIS installer (.exe)
         working-directory: desktop
         run: npm run dist:win
 
-      - name: Upload Windows Installer
+      - name: Upload Windows Installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Sales-for-Microbiz-Windows-Installer
+          name: Sales-for-Microbiz-Windows-Installer-v${{ steps.version.outputs.version }}
           path: desktop/release/*.exe
           if-no-files-found: error
+
+      - name: Publish versioned GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $tag = "v$env:RELEASE_VERSION"
+          $exe = Get-ChildItem -Path "desktop\release\*.exe" | Select-Object -First 1
+          if (-not $exe) {
+            Write-Error "No .exe installer found in desktop\release\"
+            exit 1
+          }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe.FullName --clobber
+          } else {
+            gh release create $tag $exe.FullName `
+              --title "Sales for Microbiz $tag" `
+              --notes "Versioned Windows installer for Sales for Microbiz ($tag). Installs cleanly over previous versions while preserving your local inventory, overrides, and settings."
+          }
