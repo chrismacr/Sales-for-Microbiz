@@ -3,9 +3,16 @@
 This folder packages the web app into a standalone Windows NSIS installer (`Sales-for-Microbiz-Setup-1.0.0.exe`) with Desktop and Start Menu shortcuts.
 
 ## Option 1: Build automatically with GitLab CI/CD (No Windows setup needed)
-1. Push this project to your GitLab repository (`.gitlab-ci.yml` is already included).
+1. Push this project to your GitLab repository (`.gitlab-ci.yml` is already included), or enable the automatic GitHub-to-GitLab sync workflow below.
 2. Open **Build → Pipelines** in GitLab and click **Run pipeline** (or push a `v*` tag like `v1.0.0`, or click the manual play button on `build-windows-installer` after a push to your default branch).
 3. When `build-windows-installer` finishes, download the `.exe` installer from the job's **Job artifacts**.
+
+### Optional: Auto-Sync from GitHub to GitLab (Free)
+1. In GitLab, create a Project Access Token (**Settings → Access tokens**) with the **Maintainer** role and **`write_repository`** scope (or use a Personal Access Token with `write_repository`).
+2. In your GitHub repo, open **Settings → Secrets and variables → Actions → New repository secret** and add:
+   - `GITLAB_REPO_URL` — your GitLab repo HTTPS URL (e.g. `https://gitlab.com/your-user/your-repo.git`)
+   - `GITLAB_TOKEN` — the GitLab access token from step 1
+3. Every push to GitHub (or clicking **Actions → Sync to GitLab → Run workflow**) will automatically push your branch and tags to GitLab.
 
 ## Option 2: Build automatically with GitHub Actions (No Windows setup needed)
 1. Push/sync this project to GitHub.

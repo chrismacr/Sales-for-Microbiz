@@ -1,0 +1,65 @@
+name: Sync to GitLab
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - '**'
+  workflow_dispatch:
+
+concurrency:
+  group: sync-to-gitlab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mirror-to-gitlab:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check GitLab secrets
+        id: check_secrets
+        env:
+          GITLAB_REPO_URL: ${{ secrets.GITLAB_REPO_URL }}
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        run: |
+          if [ -z "$GITLAB_REPO_URL" ] || [ -z "$GITLAB_TOKEN" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping GitLab sync: add GITLAB_REPO_URL and GITLAB_TOKEN in GitHub Settings -> Secrets and variables -> Actions."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Push to GitLab
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          GITLAB_REPO_URL: ${{ secrets.GITLAB_REPO_URL }}
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          CLEAN_URL="${GITLAB_REPO_URL%/}"
+          case "$CLEAN_URL" in
+            *.git) ;;
+            *) CLEAN_URL="${CLEAN_URL}.git" ;;
+          esac
+
+          AUTH_HEADER=$(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$AUTH_HEADER"
+
+          if [ "$REF_TYPE" = "tag" ]; then
+            git -c "http.extraHeader=AUTHORIZATION: basic ${AUTH_HEADER}" \
+              push --force "$CLEAN_URL" "HEAD:refs/tags/${REF_NAME}"
+          else
+            git -c "http.extraHeader=AUTHORIZATION: basic ${AUTH_HEADER}" \
+              push --force "$CLEAN_URL" "HEAD:refs/heads/${REF_NAME}"
+            git -c "http.extraHeader=AUTHORIZATION: basic ${AUTH_HEADER}" \
+              push --tags "$CLEAN_URL"
+          fi
