@@ -219,6 +219,29 @@ function WorkspaceApp() {
     return unsub;
   }, []);
 
+  const describeAuthError = (err: unknown): string => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return 'Sign-in window was closed before completing. Please try again.';
+    }
+    if (code === 'auth/popup-blocked') {
+      return 'Sign-in pop-up was blocked. Please allow pop-ups and try again.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+      return `This app origin (${window.location.hostname}) is not authorized in Firebase Authentication. Add it under Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'Network error while contacting Google Sign-In. Check your internet connection and try again.';
+    }
+    const msg = err instanceof Error ? err.message : '';
+    return msg
+      ? `Sign-in failed (${code || 'error'}): ${msg}`
+      : 'Sign-in was cancelled or blocked. Please allow pop-ups and try again.';
+  };
+
   const handleLogin = async () => {
     setIsLoggingIn(true);
     setAuthNotice(null);
@@ -232,7 +255,7 @@ function WorkspaceApp() {
       }
     } catch (err) {
       console.error('Sign in failed:', err);
-      setAuthNotice('Sign-in was cancelled or blocked. Please allow pop-ups and try again.');
+      setAuthNotice(describeAuthError(err));
     } finally {
       setIsLoggingIn(false);
     }
@@ -246,8 +269,8 @@ function WorkspaceApp() {
         setDriveBannerError(null);
         showToast('Google Drive connection refreshed.');
       }
-    } catch {
-      setDriveBannerError('Could not refresh Google Drive access. Please allow pop-ups and retry.');
+    } catch (err) {
+      setDriveBannerError(describeAuthError(err));
     }
   };
 

@@ -6,6 +6,12 @@ const path = require('node:path');
 const APP_DIST_DIR = path.join(__dirname, 'app-dist');
 const PREFERRED_PORT = 41731;
 
+// Present a standard Chrome User-Agent (without "Electron/..." or custom app name)
+// so Google OAuth sign-in popups are not rejected with 403 disallowed_useragent.
+const CHROME_VERSION = process.versions.chrome || '134.0.0.0';
+const CLEAN_USER_AGENT = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VERSION} Safari/537.36`;
+app.userAgentFallback = CLEAN_USER_AGENT;
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -27,16 +33,22 @@ const MIME_TYPES = {
 let server = null;
 let mainWindow = null;
 
-function isOAuthPopupUrl(rawUrl) {
+function isAllowedPopupUrl(rawUrl) {
+  if (!rawUrl || rawUrl === 'about:blank') return true;
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'about:') return true;
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
     const host = parsed.hostname.toLowerCase();
     return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
       host === 'accounts.google.com' ||
+      host === 'accounts.youtube.com' ||
       host.endsWith('.firebaseapp.com') ||
       host.endsWith('.web.app') ||
-      host.endsWith('.google.com')
+      host.endsWith('.google.com') ||
+      host.endsWith('.googleapis.com')
     );
   } catch {
     return false;
@@ -133,19 +145,17 @@ function createWindow(appUrl) {
 
   Menu.setApplicationMenu(null);
 
+  // Firebase Auth signInWithPopup opens an initial "about:blank" popup and then
+  // navigates it to *.firebaseapp.com/__/auth/handler -> accounts.google.com.
+  // Allowing about:blank & OAuth hosts preserves window.opener for postMessage.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isOAuthPopupUrl(url)) {
+    if (isAllowedPopupUrl(url)) {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
-          width: 520,
-          height: 680,
+          width: 540,
+          height: 700,
           autoHideMenuBar: true,
-          webPreferences: {
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: true,
-          },
         },
       };
     }
@@ -153,11 +163,16 @@ function createWindow(appUrl) {
     return { action: 'deny' };
   });
 
+  mainWindow.webContents.on('did-create-window', (childWindow) => {
+    childWindow.setMenuBarVisibility(false);
+    childWindow.webContents.setUserAgent(CLEAN_USER_AGENT);
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 
-  mainWindow.loadURL(appUrl);
+  mainWindow.loadURL(appUrl, { userAgent: CLEAN_USER_AGENT });
 }
 
 app.whenReady().then(async () => {
