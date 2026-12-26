@@ -77,6 +77,7 @@ import {
   type CostHistoryEntry,
   type DateRangeFilter,
   type DbfFileMeta,
+  type DealPromotion,
   type InventorySnapshotMeta,
   type InvoiceFieldMapping,
   type MovementRecord,
@@ -1210,6 +1211,39 @@ function WorkspaceApp() {
     showToast('Default liquor types restored.');
   }, [activePrefs, persistPreferences, showToast]);
 
+  const handleSavePromotion = useCallback(
+    async (promo: DealPromotion) => {
+      const existingIdx = activePrefs.promotions.findIndex((p) => p.id === promo.id);
+      const nextPromotions =
+        existingIdx >= 0
+          ? activePrefs.promotions.map((p, idx) => (idx === existingIdx ? promo : p))
+          : [promo, ...activePrefs.promotions];
+      await persistPreferences({
+        ...activePrefs,
+        promotions: nextPromotions,
+      });
+      showToast(
+        existingIdx >= 0
+          ? `Updated deal "${promo.name}".`
+          : `Saved deal "${promo.name}".`
+      );
+    },
+    [activePrefs, persistPreferences, showToast]
+  );
+
+  const handleDeletePromotion = useCallback(
+    async (promoId: string) => {
+      const target = activePrefs.promotions.find((p) => p.id === promoId);
+      const nextPromotions = activePrefs.promotions.filter((p) => p.id !== promoId);
+      await persistPreferences({
+        ...activePrefs,
+        promotions: nextPromotions,
+      });
+      showToast(target ? `Removed deal "${target.name}".` : 'Removed saved deal.');
+    },
+    [activePrefs, persistPreferences, showToast]
+  );
+
   const handleRemapColumns = async (
     productMapping: ProductFieldMapping,
     invoiceMapping: InvoiceFieldMapping,
@@ -1589,6 +1623,13 @@ function WorkspaceApp() {
               allPeriodEnrichedItems={enrichedItems}
               filteredSales={shiftFilteredSales}
               enrichedItems={salesEnrichedItems}
+              allSales={formattedSales}
+              allMovements={formattedMovements}
+              allProducts={effectiveProducts}
+              skuLinks={activePrefs.skuLinks}
+              promotions={activePrefs.promotions}
+              dateRangeStart={dateFilter.preset === 'all' ? '' : (dateBounds.start ?? '')}
+              dateRangeEnd={dateFilter.preset === 'all' ? '' : (dateBounds.end ?? '')}
               shiftFilter={salesShiftFilter}
               onChangeShiftFilter={setSalesShiftFilter}
               vendorNames={activePrefs.vendorNames}
@@ -1596,6 +1637,8 @@ function WorkspaceApp() {
               dateFilter={dateFilter}
               onChangeDateFilter={setDateFilter}
               periodLabel={periodLabel}
+              onSavePromotion={handleSavePromotion}
+              onDeletePromotion={handleDeletePromotion}
               onGoToSync={() => openSettingsTab('local-sync')}
               onNotify={showToast}
             />

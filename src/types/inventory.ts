@@ -131,6 +131,21 @@ export interface CostHistoryEntry {
   sku?: string;
 }
 
+export interface DealPromotion {
+  id: string;
+  name: string;
+  sku: string;
+  startDate: string; // YYYY-MM-DD
+  endDate?: string; // YYYY-MM-DD (optional)
+  dealQty: number; // units bought on deal (0 = open-ended promo)
+  dealUnitCost: number;
+  regularUnitCost: number;
+  promoPrice?: number;
+  vendor?: string;
+  poNo?: string;
+  notes?: string;
+}
+
 export interface MovementRecord {
   poNo: string;
   date: string; // YYYY-MM-DD
@@ -214,6 +229,7 @@ export interface UserPreferences {
   deletedSkus: string[]; // Uppercase SKU keys deleted by the user
   archivedSkus: string[]; // Uppercase SKU keys archived by the user (hidden from stock/ordering, kept in sales history)
   githubRepo: string; // Optional GitHub owner/repo for checking app releases (e.g. myuser/sales-for-microbiz)
+  promotions: DealPromotion[]; // Manually logged / named vendor deals & sales promotions
 }
 
 export interface InventorySnapshotMeta {

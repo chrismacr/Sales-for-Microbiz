@@ -18,6 +18,7 @@ import {
   type SlowMoverRow,
   type VendorSalesBreakdownRow,
 } from './analytics';
+import type { EvaluatedDeal, PromotionsReportBundle } from './promotions';
 import { VENDOR_TYPE_META, type EnrichedSkuItem, type MovementRecord, type SalesRecord } from '../types/inventory';
 
 function escapeCsvCell(val: string | number | null | undefined): string {
@@ -1682,3 +1683,195 @@ export function exportClerkInvoicesPdf(
     `sales_for_microbiz_clerk_${sanitizeFileSlug(clerkLabel)}_invoices_${sanitizeFileSlug(periodLabel)}.pdf`
   );
 }
+
+export function exportPromotionsCsv(deals: EvaluatedDeal[], periodLabel: string): void {
+  const headers = [
+    'Origin',
+    'Deal Name',
+    'SKU',
+    'Product Name',
+    'Liquor Type',
+    'Vendor',
+    'PO #',
+    'Start Date',
+    'End Date',
+    'Regular Cost',
+    'Deal Cost',
+    'Cost Drop %',
+    'Avg Promo Price',
+    'Regular Price',
+    'Deal Qty Bought',
+    'Buy-In Cost',
+    'Units Sold',
+    'Sell-Through %',
+    'Remaining Deal Units',
+    'Deal Revenue',
+    'Deal Gross Profit',
+    'Margin %',
+    'Baseline Units/Day',
+    'Deal Units/Day',
+    'Velocity Lift %',
+    'Baseline Profit/Day',
+    'Deal Profit/Day',
+    'Profit/Day Lift %',
+    'Payback %',
+    'Days to Payback',
+    'Avg Deal Basket',
+    'Basket Lift %',
+    'Status',
+    'Price Reset Alert',
+  ];
+
+  const rows = deals.map((d) => [
+    d.origin === 'auto' ? 'Auto-Detected PO' : 'Manual Logged',
+    d.name,
+    d.sku,
+    d.productName,
+    d.liquorType || d.category || '',
+    d.vendor,
+    d.poNo,
+    d.startDate,
+    d.endDate,
+    d.regularUnitCost.toFixed(2),
+    d.dealUnitCost.toFixed(2),
+    d.costDropPct.toFixed(1),
+    d.avgPromoPrice.toFixed(2),
+    d.regularPrice.toFixed(2),
+    d.dealQty,
+    d.buyInCost.toFixed(2),
+    d.unitsSold,
+    d.sellThroughPct.toFixed(1),
+    d.remainingDealUnits,
+    d.revenue.toFixed(2),
+    d.grossProfit.toFixed(2),
+    d.marginPct.toFixed(1),
+    d.baselineUnitsPerDay.toFixed(2),
+    d.promoUnitsPerDay.toFixed(2),
+    d.velocityLiftPct !== null ? d.velocityLiftPct.toFixed(1) : '',
+    d.baselineProfitPerDay.toFixed(2),
+    d.promoProfitPerDay.toFixed(2),
+    d.profitPerDayLiftPct !== null ? d.profitPerDayLiftPct.toFixed(1) : '',
+    d.paybackPct.toFixed(1),
+    d.daysToPayback !== null ? d.daysToPayback : '',
+    d.avgDealBasket.toFixed(2),
+    d.basketLiftPct !== null ? d.basketLiftPct.toFixed(1) : '',
+    d.status,
+    d.priceResetReason || '',
+  ]);
+
+  exportCsv(
+    headers,
+    rows,
+    `sales_for_microbiz_promotions_deals_${sanitizeFileSlug(periodLabel)}.csv`
+  );
+}
+
+export function exportPromotionsPdf(
+  bundle: PromotionsReportBundle,
+  periodLabel: string
+): void {
+  const { summary, deals, vendorScorecard } = bundle;
+  const velLabel =
+    summary.avgVelocityLiftPct !== null
+      ? `${summary.avgVelocityLiftPct > 0 ? '+' : ''}${summary.avgVelocityLiftPct.toFixed(0)}%`
+      : '—';
+
+  const pdf = initPdfDocument(
+    'Promotions & Vendor Deals Effectiveness Report',
+    `Period: ${periodLabel} · ${summary.totalDeals} deals (${summary.autoDetectedCount} auto-detected, ${summary.manualCount} manual)`,
+    [
+      { label: 'Tracked Deals', value: `${summary.totalDeals} (${summary.soldThroughCount} sold through)` },
+      { label: 'Total Deal Buy-In', value: `${formatCurrency(summary.totalBuyIn)} (${summary.overallPaybackPct.toFixed(0)}% paid back)` },
+      { label: 'Deal Gross Profit', value: formatCurrency(summary.totalGrossProfit) },
+      { label: 'Avg Velocity Lift / Alerts', value: `${velLabel} · ${summary.priceAlertCount} price alerts` },
+    ]
+  );
+
+  autoTable(pdf, {
+    startY: 130,
+    head: [
+      [
+        'SKU',
+        'Product / Vendor',
+        'Start',
+        'Cost Drop',
+        'Sell-Through',
+        'Vel Lift',
+        'Profit/Day',
+        'Deal Profit',
+        'Payback',
+        'Status',
+      ],
+    ],
+    body: deals.slice(0, 180).map((d) => [
+      d.sku,
+      `${d.productName.slice(0, 26)} (${d.vendor.slice(0, 14)})`,
+      d.startDate,
+      `-${d.costDropPct.toFixed(0)}%`,
+      d.dealQty > 0
+        ? `${d.sellThroughPct.toFixed(0)}% (${formatNumber(d.unitsSold, 0)}/${formatNumber(d.dealQty, 0)})`
+        : `${formatNumber(d.unitsSold, 1)} sold`,
+      d.velocityLiftPct !== null
+        ? `${d.velocityLiftPct > 0 ? '+' : ''}${d.velocityLiftPct.toFixed(0)}%`
+        : '—',
+      `${d.incrementalProfitPerDay >= 0 ? '+' : '-'}${formatCurrency(Math.abs(d.incrementalProfitPerDay))}/d`,
+      formatCurrency(d.grossProfit),
+      d.daysToPayback !== null ? `${d.daysToPayback}d` : `${d.paybackPct.toFixed(0)}%`,
+      d.status === 'price_alert'
+        ? 'Check Price'
+        : d.status === 'sold_through'
+          ? 'Sold Through'
+          : d.status === 'slow'
+            ? 'Slow'
+            : 'Active',
+    ]),
+    styles: { fontSize: 7.5, cellPadding: 4, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [29, 78, 216], textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+      5: { halign: 'right' },
+      6: { halign: 'right' },
+      7: { halign: 'right', fontStyle: 'bold' },
+      8: { halign: 'right' },
+    },
+    margin: { left: 36, right: 36 },
+  });
+
+  if (vendorScorecard.length > 0) {
+    const lastY = (pdf as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 320;
+    autoTable(pdf, {
+      startY: lastY + 20,
+      head: [['Vendor / Distributor', 'Deals', 'Avg Drop', 'Total Buy-In', 'Avg Sell-Through', 'Avg Vel Lift', 'Avg Payback', 'Deal Profit']],
+      body: vendorScorecard.slice(0, 40).map((v) => [
+        v.vendor.slice(0, 30),
+        String(v.dealCount),
+        `-${v.avgCostDropPct.toFixed(1)}%`,
+        formatCurrency(v.totalBuyIn),
+        `${v.avgSellThroughPct.toFixed(0)}%`,
+        v.avgVelocityLiftPct !== null
+          ? `${v.avgVelocityLiftPct > 0 ? '+' : ''}${v.avgVelocityLiftPct.toFixed(0)}%`
+          : '—',
+        v.avgDaysToPayback !== null ? `${v.avgDaysToPayback}d` : '—',
+        formatCurrency(v.totalGrossProfit),
+      ]),
+      styles: { fontSize: 7.8, cellPadding: 4, textColor: [15, 23, 42] },
+      headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: {
+        1: { halign: 'right' },
+        2: { halign: 'right' },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+        5: { halign: 'right' },
+        6: { halign: 'right' },
+        7: { halign: 'right', fontStyle: 'bold' },
+      },
+      margin: { left: 36, right: 36 },
+    });
+  }
+
+  pdf.save(`sales_for_microbiz_promotions_deals_${sanitizeFileSlug(periodLabel)}.pdf`);
+}
+

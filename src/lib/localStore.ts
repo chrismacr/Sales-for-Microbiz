@@ -6,6 +6,7 @@ import {
   LIQUOR_TYPES,
   type CostHistoryEntry,
   type DbfFileMeta,
+  type DealPromotion,
   type InventorySnapshotMeta,
   type MovementRecord,
   type ProductOverride,
@@ -249,6 +250,49 @@ export async function migrateLegacyLocalWorkspace(targetUid = LOCAL_WORKSPACE_ID
   }
 }
 
+function sanitizePromotions(raw: unknown): DealPromotion[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DealPromotion[] = [];
+  const seenIds = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Partial<DealPromotion>;
+    const id = clampStr(e.id, 80).trim();
+    const sku = clampStr(e.sku, 80).trim();
+    const startDate = clampStr(e.startDate, 20).trim();
+    if (!id || !sku || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const endDateRaw = clampStr(e.endDate, 20).trim();
+    const endDate = /^\d{4}-\d{2}-\d{2}$/.test(endDateRaw) ? endDateRaw : undefined;
+    const dealQty = Math.max(0, Math.min(1_000_000, Number(e.dealQty) || 0));
+    const dealUnitCost = Math.max(0, Math.min(1_000_000, Number(e.dealUnitCost) || 0));
+    const regularUnitCost = Math.max(0, Math.min(1_000_000, Number(e.regularUnitCost) || 0));
+    const promoPriceRaw = Number(e.promoPrice);
+    const promoPrice =
+      Number.isFinite(promoPriceRaw) && promoPriceRaw > 0
+        ? Math.min(1_000_000, promoPriceRaw)
+        : undefined;
+
+    out.push({
+      id,
+      name: clampStr(e.name, 120).trim() || `${sku} Deal`,
+      sku,
+      startDate,
+      ...(endDate ? { endDate } : {}),
+      dealQty,
+      dealUnitCost,
+      regularUnitCost,
+      ...(promoPrice !== undefined ? { promoPrice } : {}),
+      ...(clampStr(e.vendor, 120).trim() ? { vendor: clampStr(e.vendor, 120).trim() } : {}),
+      ...(clampStr(e.poNo, 60).trim() ? { poNo: clampStr(e.poNo, 60).trim() } : {}),
+      ...(clampStr(e.notes, 300).trim() ? { notes: clampStr(e.notes, 300).trim() } : {}),
+    });
+    if (out.length >= 400) break;
+  }
+  return out;
+}
+
 export function buildDefaultPreferences(uid: string): UserPreferences {
   return {
     ownerId: uid,
@@ -269,6 +313,7 @@ export function buildDefaultPreferences(uid: string): UserPreferences {
     deletedSkus: [],
     archivedSkus: [],
     githubRepo: '',
+    promotions: [],
   };
 }
 
@@ -305,6 +350,7 @@ export function loadLocalPreferences(uid: string): UserPreferences {
       deletedSkus: sanitizeSkuKeyList(parsed.deletedSkus),
       archivedSkus: sanitizeSkuKeyList(parsed.archivedSkus),
       githubRepo: clampStr(parsed.githubRepo, 140).trim(),
+      promotions: sanitizePromotions(parsed.promotions),
     };
   } catch {
     return defaults;
@@ -334,6 +380,7 @@ export function saveLocalPreferences(uid: string, prefs: UserPreferences): void 
     deletedSkus: sanitizeSkuKeyList(prefs.deletedSkus),
     archivedSkus: sanitizeSkuKeyList(prefs.archivedSkus),
     githubRepo: clampStr(prefs.githubRepo, 140).trim(),
+    promotions: sanitizePromotions(prefs.promotions),
   };
 
   window.localStorage.setItem(`${PREFS_KEY_PREFIX}${uid}`, JSON.stringify(clean));

@@ -40,6 +40,8 @@ import {
   exportClerkSalesPdf,
   exportDayNightSalesCsv,
   exportDayNightSalesPdf,
+  exportPromotionsCsv,
+  exportPromotionsPdf,
   exportSalesGroupCsv,
   exportSalesGroupItemsCsv,
   exportSalesGroupItemsPdf,
@@ -53,9 +55,13 @@ import {
   exportVendorSalesCsv,
   exportVendorSalesPdf,
 } from '../lib/exporters';
+import { buildPromotionsReport } from '../lib/promotions';
 import type {
   DateRangeFilter,
+  DealPromotion,
   EnrichedSkuItem,
+  MovementRecord,
+  ProductRecord,
   SalesRecord,
   VendorType,
 } from '../types/inventory';
@@ -80,8 +86,17 @@ import {
   SalesVendorReport,
   type VendorSortField,
 } from './sales/SalesVendorReport';
+import { SalesPromotionsReport } from './sales/SalesPromotionsReport';
 
-type SalesReportTab = 'overview' | 'dayNight' | 'categoryLiquor' | 'vendor' | 'clerk' | 'time' | 'slow';
+type SalesReportTab =
+  | 'overview'
+  | 'dayNight'
+  | 'categoryLiquor'
+  | 'vendor'
+  | 'clerk'
+  | 'time'
+  | 'slow'
+  | 'promotions';
 
 const REPORT_TABS: { id: SalesReportTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
@@ -91,6 +106,7 @@ const REPORT_TABS: { id: SalesReportTab; label: string }[] = [
   { id: 'clerk', label: 'By Clerk' },
   { id: 'time', label: 'Day & Monthly' },
   { id: 'slow', label: 'Slow Movers' },
+  { id: 'promotions', label: 'Promotions & Deals' },
 ];
 
 interface SalesReportsViewProps {
@@ -98,6 +114,13 @@ interface SalesReportsViewProps {
   allPeriodEnrichedItems: EnrichedSkuItem[];
   filteredSales: SalesRecord[];
   enrichedItems: EnrichedSkuItem[];
+  allSales: SalesRecord[];
+  allMovements: MovementRecord[];
+  allProducts: ProductRecord[];
+  skuLinks: Record<string, string>;
+  promotions: DealPromotion[];
+  dateRangeStart: string;
+  dateRangeEnd: string;
   shiftFilter: 'all' | 'day' | 'night';
   onChangeShiftFilter: (next: 'all' | 'day' | 'night') => void;
   vendorNames: Record<string, string>;
@@ -105,6 +128,8 @@ interface SalesReportsViewProps {
   dateFilter: DateRangeFilter;
   onChangeDateFilter: (next: DateRangeFilter) => void;
   periodLabel: string;
+  onSavePromotion: (promo: DealPromotion) => Promise<void> | void;
+  onDeletePromotion: (promoId: string) => Promise<void> | void;
   onGoToSync: () => void;
   onNotify: (msg: string) => void;
 }
@@ -114,6 +139,13 @@ export function SalesReportsView({
   allPeriodEnrichedItems,
   filteredSales,
   enrichedItems,
+  allSales,
+  allMovements,
+  allProducts,
+  skuLinks,
+  promotions,
+  dateRangeStart,
+  dateRangeEnd,
   shiftFilter,
   onChangeShiftFilter,
   vendorNames,
@@ -121,6 +153,8 @@ export function SalesReportsView({
   dateFilter,
   onChangeDateFilter,
   periodLabel,
+  onSavePromotion,
+  onDeletePromotion,
   onGoToSync,
   onNotify,
 }: SalesReportsViewProps) {
@@ -186,6 +220,9 @@ export function SalesReportsView({
   const [slowSearch, setSlowSearch] = useState('');
   const [slowSortBy, setSlowSortBy] = useState<SlowMoverSortField>('tiedUpValue');
   const [slowSortDir, setSlowSortDir] = useState<'asc' | 'desc'>('desc');
+
+  // Promotions & Deals state
+  const [minCostDropPct, setMinCostDropPct] = useState<number>(5);
 
   const PAGE_SIZE = 60;
 
@@ -638,6 +675,35 @@ export function SalesReportsView({
     slowSortDir,
   ]);
 
+  // --- Promotions & Deals derivations (lazy: computed only while Promotions tab is active) ---
+  const promotionsBundle = useMemo(() => {
+    if (activeReport !== 'promotions') return null;
+    return buildPromotionsReport({
+      products: allProducts,
+      allSales,
+      allMovements,
+      manualPromotions: promotions,
+      skuLinks,
+      vendorNames,
+      vendorTypes,
+      minCostDropPct,
+      dateFilterStart: dateRangeStart,
+      dateFilterEnd: dateRangeEnd,
+    });
+  }, [
+    activeReport,
+    allProducts,
+    allSales,
+    allMovements,
+    promotions,
+    skuLinks,
+    vendorNames,
+    vendorTypes,
+    minCostDropPct,
+    dateRangeStart,
+    dateRangeEnd,
+  ]);
+
   // Sort togglers
   const toggleSkuSort = (
     field:
@@ -767,7 +833,7 @@ export function SalesReportsView({
   // Contextual Export Dispatchers
   const slowThresholdLabel = slowMaxUnits === 0 ? 'Zero Sales' : `Up to ${slowMaxUnits} Units`;
   const effectivePeriodLabel =
-    activeReport !== 'dayNight' && shiftFilter !== 'all'
+    activeReport !== 'dayNight' && activeReport !== 'promotions' && shiftFilter !== 'all'
       ? `${periodLabel} (${shiftFilter === 'day' ? 'Daytime #6' : 'Nighttime'})`
       : periodLabel;
 
@@ -787,6 +853,8 @@ export function SalesReportsView({
         return dayOfWeekRows.some((d) => d.activeDaysCount > 0) || monthlyRows.length > 0;
       case 'slow':
         return slowRows.length > 0;
+      case 'promotions':
+        return (promotionsBundle?.deals.length ?? 0) > 0;
     }
   }, [
     activeReport,
@@ -802,6 +870,7 @@ export function SalesReportsView({
     dayOfWeekRows,
     monthlyRows.length,
     slowRows.length,
+    promotionsBundle,
   ]);
 
   const handleExportCsv = () => {
@@ -839,6 +908,12 @@ export function SalesReportsView({
       case 'slow':
         exportSlowMoversCsv(slowRows, slowThresholdLabel, effectivePeriodLabel);
         onNotify('Slow Movers & Zero-Sale CSV downloaded.');
+        break;
+      case 'promotions':
+        if (promotionsBundle) {
+          exportPromotionsCsv(promotionsBundle.deals, periodLabel);
+          onNotify('Promotions & Deals CSV downloaded.');
+        }
         break;
     }
   };
@@ -882,6 +957,12 @@ export function SalesReportsView({
       case 'slow':
         exportSlowMoversPdf(slowRows, slowThresholdLabel, effectivePeriodLabel, totalPositiveStockValue);
         onNotify('Slow Movers & Zero-Sale PDF downloaded.');
+        break;
+      case 'promotions':
+        if (promotionsBundle) {
+          exportPromotionsPdf(promotionsBundle, periodLabel);
+          onNotify('Promotions & Deals PDF downloaded.');
+        }
         break;
     }
   };
@@ -1013,7 +1094,7 @@ export function SalesReportsView({
               </div>
             )}
 
-            {activeReport !== 'dayNight' && (
+            {activeReport !== 'dayNight' && activeReport !== 'promotions' && (
               <div
                 className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg"
                 role="group"
@@ -1702,6 +1783,20 @@ export function SalesReportsView({
           sortDir={slowSortDir}
           onToggleSort={toggleSlowSort}
           periodLabel={periodLabel}
+        />
+      )}
+
+      {/* Tab 8: Promotions & Deals */}
+      {activeReport === 'promotions' && promotionsBundle && (
+        <SalesPromotionsReport
+          bundle={promotionsBundle}
+          products={allProducts}
+          vendorNames={vendorNames}
+          minCostDropPct={minCostDropPct}
+          onChangeMinCostDropPct={setMinCostDropPct}
+          onSavePromotion={onSavePromotion}
+          onDeletePromotion={onDeletePromotion}
+          onResetDates={handleResetDates}
         />
       )}
     </div>
