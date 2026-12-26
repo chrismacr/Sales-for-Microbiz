@@ -31,6 +31,14 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
       - name: Resolve installer version
         id: version
         shell: pwsh
@@ -44,19 +52,17 @@ jobs:
       - name: Build web app
         run: npm run build
 
-      - name: Install desktop packager dependencies
-        working-directory: desktop
-        run: npm install --legacy-peer-deps
+      - name: Generate native Windows icons
+        run: npx --yes @tauri-apps/cli@2 icon public/pwa-512x512.png
 
-      - name: Build Windows NSIS installer (.exe)
-        working-directory: desktop
-        run: npm run dist:win
+      - name: Build native Rust Windows NSIS installer (.exe)
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
 
       - name: Upload Windows Installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: Sales-for-Microbiz-Windows-Installer-v${{ steps.version.outputs.version }}
-          path: desktop/release/*.exe
+          path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
 
       - name: Publish versioned GitHub Release
@@ -67,9 +73,9 @@ jobs:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           $tag = "v$env:RELEASE_VERSION"
-          $exe = Get-ChildItem -Path "desktop\release\*.exe" | Select-Object -First 1
+          $exe = Get-ChildItem -Path "src-tauri\target\release\bundle\nsis\*.exe" | Select-Object -First 1
           if (-not $exe) {
-            Write-Error "No .exe installer found in desktop\release\"
+            Write-Error "No .exe installer found in src-tauri\target\release\bundle\nsis\"
             exit 1
           }
 
@@ -79,5 +85,5 @@ jobs:
           } else {
             gh release create $tag $exe.FullName `
               --title "Sales for Microbiz $tag" `
-              --notes "Versioned Windows installer for Sales for Microbiz ($tag). Installs cleanly over previous versions while preserving your local inventory, overrides, and settings."
+              --notes "Native Windows installer (Rust + WebView2) for Sales for Microbiz ($tag). Installs cleanly over previous versions while preserving your local inventory, overrides, and settings."
           }

@@ -4,6 +4,7 @@ import {
   DEFAULT_PRODUCT_MAPPING,
   EMPTY_FILE_META,
   LIQUOR_TYPES,
+  type CostHistoryEntry,
   type DbfFileMeta,
   type InventorySnapshotMeta,
   type MovementRecord,
@@ -22,7 +23,8 @@ const LOGS_KEY_PREFIX = 'scancount_logs_v1_';
 const IDB_NAME = 'scancount_companion_local_v1';
 const IDB_STORE = 'datasets';
 const IDB_PHOTOS_STORE = 'product_photos';
-const IDB_VERSION = 2;
+const IDB_COST_HISTORY_STORE = 'cost_history';
+const IDB_VERSION = 3;
 
 const VALID_VENDOR_TYPES = new Set<VendorType>(['supplier', 'department', 'breakage', 'theft']);
 
@@ -266,6 +268,7 @@ export function buildDefaultPreferences(uid: string): UserPreferences {
     liquorTypes: [...LIQUOR_TYPES],
     deletedSkus: [],
     archivedSkus: [],
+    githubRepo: '',
   };
 }
 
@@ -301,6 +304,7 @@ export function loadLocalPreferences(uid: string): UserPreferences {
       liquorTypes: sanitizeLiquorTypes(parsed.liquorTypes),
       deletedSkus: sanitizeSkuKeyList(parsed.deletedSkus),
       archivedSkus: sanitizeSkuKeyList(parsed.archivedSkus),
+      githubRepo: clampStr(parsed.githubRepo, 140).trim(),
     };
   } catch {
     return defaults;
@@ -329,6 +333,7 @@ export function saveLocalPreferences(uid: string, prefs: UserPreferences): void 
     liquorTypes: sanitizeLiquorTypes(prefs.liquorTypes),
     deletedSkus: sanitizeSkuKeyList(prefs.deletedSkus),
     archivedSkus: sanitizeSkuKeyList(prefs.archivedSkus),
+    githubRepo: clampStr(prefs.githubRepo, 140).trim(),
   };
 
   window.localStorage.setItem(`${PREFS_KEY_PREFIX}${uid}`, JSON.stringify(clean));
@@ -385,6 +390,9 @@ function openLocalDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(IDB_PHOTOS_STORE)) {
         db.createObjectStore(IDB_PHOTOS_STORE);
+      }
+      if (!db.objectStoreNames.contains(IDB_COST_HISTORY_STORE)) {
+        db.createObjectStore(IDB_COST_HISTORY_STORE);
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -658,4 +666,125 @@ export async function compressProductPhotoFile(file: File, maxDimension = 320): 
   }
   return compressProductPhotoBlob(file, maxDimension);
 }
+
+const MAX_TRACKED_COST_ENTRIES_PER_SKU = 100;
+
+export async function loadLocalCostHistory(
+  uid: string
+): Promise<Record<string, CostHistoryEntry[]>> {
+  try {
+    const db = await openLocalDb();
+    return await new Promise((resolve) => {
+      if (!db.objectStoreNames.contains(IDB_COST_HISTORY_STORE)) {
+        db.close();
+        resolve({});
+        return;
+      }
+      const tx = db.transaction(IDB_COST_HISTORY_STORE, 'readonly');
+      const req = tx.objectStore(IDB_COST_HISTORY_STORE).get(uid);
+      req.onsuccess = () => {
+        const raw = req.result;
+        if (!raw || typeof raw !== 'object') {
+          resolve({});
+          return;
+        }
+        resolve(raw as Record<string, CostHistoryEntry[]>);
+      };
+      req.onerror = () => resolve({});
+      tx.oncomplete = () => db.close();
+    });
+  } catch {
+    return {};
+  }
+}
+
+export async function saveLocalCostHistory(
+  uid: string,
+  historyMap: Record<string, CostHistoryEntry[]>
+): Promise<void> {
+  try {
+    const db = await openLocalDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_COST_HISTORY_STORE, 'readwrite');
+      tx.objectStore(IDB_COST_HISTORY_STORE).put(historyMap, uid);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error ?? new Error('Failed to save cost history.'));
+      };
+    });
+  } catch {
+    // ignore storage errors gracefully
+  }
+}
+
+/**
+ * Merges newly observed product unit costs (from a DBF sync or manual edit) into the
+ * tracked history map, only appending an entry when the cost actually changed.
+ */
+export function mergeTrackedCostUpdates(
+  existing: Record<string, CostHistoryEntry[]>,
+  updates: Array<{
+    sku: string;
+    unitCost: number;
+    date: string;
+    source: 'dbf_sync' | 'manual_edit';
+    vendor?: string;
+    ref?: string;
+  }>
+): { next: Record<string, CostHistoryEntry[]>; changed: boolean } {
+  let changed = false;
+  let next = existing;
+
+  for (const upd of updates) {
+    const skuKey = String(upd.sku || '').trim().toUpperCase();
+    const cost = Number(upd.unitCost);
+    if (!skuKey || !Number.isFinite(cost) || cost <= 0) continue;
+
+    const roundedCost = Number(cost.toFixed(4));
+    const currentList = next[skuKey] ?? [];
+    const lastEntry = currentList[currentList.length - 1];
+
+    // Skip if identical to the latest tracked cost (within half a cent)
+    if (lastEntry && Math.abs(lastEntry.unitCost - roundedCost) < 0.005) {
+      continue;
+    }
+
+    if (!changed) {
+      next = { ...existing };
+      changed = true;
+    }
+
+    const entry: CostHistoryEntry = {
+      date: upd.date,
+      unitCost: roundedCost,
+      source: upd.source,
+      vendor: upd.vendor ? clampStr(upd.vendor, 120) : undefined,
+      ref: upd.ref ? clampStr(upd.ref, 80) : undefined,
+    };
+
+    // If the last entry was on the same date from the same source, update it in place
+    if (
+      lastEntry &&
+      lastEntry.date === entry.date &&
+      lastEntry.source === entry.source
+    ) {
+      const updated = [...currentList];
+      updated[updated.length - 1] = entry;
+      next[skuKey] = updated;
+    } else {
+      const appended = [...currentList, entry];
+      next[skuKey] =
+        appended.length > MAX_TRACKED_COST_ENTRIES_PER_SKU
+          ? appended.slice(appended.length - MAX_TRACKED_COST_ENTRIES_PER_SKU)
+          : appended;
+    }
+  }
+
+  return { next, changed };
+}
+
 

@@ -33,6 +33,7 @@ import {
   resolveCanonicalSkuKey,
   resolveDateBounds,
   resolveSales24hWindowLabel,
+  resolveVendorName,
 } from './lib/analytics';
 import {
   autoMapInvoiceFields,
@@ -57,12 +58,15 @@ import {
   appendLocalSyncLog,
   buildDefaultPreferences,
   deleteLocalProductPhoto,
+  loadLocalCostHistory,
   loadLocalDataset,
   loadLocalPreferences,
   loadLocalProductPhotos,
   loadLocalSyncLogs,
   LOCAL_WORKSPACE_ID,
+  mergeTrackedCostUpdates,
   migrateLegacyLocalWorkspace,
+  saveLocalCostHistory,
   saveLocalDataset,
   saveLocalPreferences,
   saveLocalProductPhoto,
@@ -72,6 +76,7 @@ import {
   EMPTY_FILE_META,
   LIQUOR_TYPES,
   type ActiveTab,
+  type CostHistoryEntry,
   type DateRangeFilter,
   type DbfFileMeta,
   type InventorySnapshotMeta,
@@ -117,6 +122,7 @@ function WorkspaceApp() {
   const [sales, setSales] = useState<SalesRecord[]>([]);
   const [movements, setMovements] = useState<MovementRecord[]>([]);
   const [productPhotos, setProductPhotos] = useState<Record<string, string>>({});
+  const [costHistory, setCostHistory] = useState<Record<string, CostHistoryEntry[]>>({});
   const [syncLogs, setSyncLogs] = useState<SyncLogEntry[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(false);
 
@@ -207,13 +213,15 @@ function WorkspaceApp() {
       setPreferences(loadedPrefs);
       setSyncLogs(loadLocalSyncLogs(LOCAL_WORKSPACE_ID));
 
-      const [bundle, photos] = await Promise.all([
+      const [bundle, photos, loadedCostHistory] = await Promise.all([
         loadLocalDataset(LOCAL_WORKSPACE_ID),
         loadLocalProductPhotos(LOCAL_WORKSPACE_ID),
+        loadLocalCostHistory(LOCAL_WORKSPACE_ID),
       ]);
       if (cancelled) return;
 
       setProductPhotos(photos);
+      setCostHistory(loadedCostHistory);
       if (bundle) {
         setSnapshot(bundle.snapshot);
         setProducts(bundle.products);
@@ -378,6 +386,25 @@ function WorkspaceApp() {
       setSales(nextSales);
       setMovements(nextMovements);
 
+      if (params.productBuf && nextProducts.length > 0) {
+        const syncDateIso = (prodMeta.modifiedTime || new Date().toISOString()).slice(0, 10);
+        const { next: nextHistory, changed } = mergeTrackedCostUpdates(
+          costHistory,
+          nextProducts.map((p) => ({
+            sku: p.sku,
+            unitCost: p.unitCost,
+            date: syncDateIso,
+            source: 'dbf_sync' as const,
+            vendor: resolveVendorName(p.vendorId ?? '', p.vendor, nextPrefs.vendorNames) || undefined,
+            ref: prodMeta.name || 'product.dbf',
+          }))
+        );
+        if (changed) {
+          setCostHistory(nextHistory);
+          void saveLocalCostHistory(uid, nextHistory);
+        }
+      }
+
       const durationMs = Math.round(performance.now() - startTime);
       const parsedCount = [params.productBuf, params.invoiceBuf, params.poHiBuf].filter(Boolean).length;
       const summaryMsg = `Synced ${parsedCount} DBF file(s): ${nextProducts.length} products, ${nextSales.length} sales lines, ${nextMovements.length} PO/outflow rows.`;
@@ -397,7 +424,7 @@ function WorkspaceApp() {
       setSyncLogs(logs);
       showToast(summaryMsg);
     },
-    [products, sales, movements, snapshot, persistPreferences, showToast]
+    [products, sales, movements, snapshot, costHistory, persistPreferences, showToast]
   );
 
   // Sync from linked local folder (Windows Desktop native folder or browser File System Access folder)
@@ -779,9 +806,28 @@ function WorkspaceApp() {
         liquorTypes: nextLiquorTypes,
         productOverrides: nextOverrides,
       });
+
+      if (typeof formattedOverride.unitCost === 'number' && formattedOverride.unitCost > 0) {
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const { next: nextHistory, changed } = mergeTrackedCostUpdates(costHistory, [
+          {
+            sku: skuKey,
+            unitCost: formattedOverride.unitCost,
+            date: todayIso,
+            source: 'manual_edit',
+            vendor: vendorUpdates?.vendorName || formattedOverride.vendor || undefined,
+            ref: 'Manual cost update',
+          },
+        ]);
+        if (changed) {
+          setCostHistory(nextHistory);
+          void saveLocalCostHistory(LOCAL_WORKSPACE_ID, nextHistory);
+        }
+      }
+
       showToast(`Saved changes for SKU ${sku}.`);
     },
-    [activePrefs, persistPreferences, showToast]
+    [activePrefs, costHistory, persistPreferences, showToast]
   );
 
   const handleSaveProductPhoto = useCallback(
@@ -1493,6 +1539,9 @@ function WorkspaceApp() {
               allProducts={effectiveProducts}
               syncedProducts={products}
               movements={filteredMovements}
+              allMovements={movements}
+              allSales={sales}
+              costHistory={costHistory}
               vendorTypes={activePrefs.vendorTypes}
               vendorNames={activePrefs.vendorNames}
               productOverrides={activePrefs.productOverrides}

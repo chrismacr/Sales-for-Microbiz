@@ -10,3 +10,6 @@ desktop/node_modules/
 desktop/app-dist/
 desktop/build/
 desktop/release/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/icons/

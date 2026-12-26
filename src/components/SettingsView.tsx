@@ -1,10 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Archive,
   ArchiveRestore,
   Check,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
@@ -19,6 +25,19 @@ import {
   formatNumber,
   normalizeSkuKey,
 } from '../lib/analytics';
+import {
+  checkGithubForUpdates,
+  downloadAndInstallDesktopUpdate,
+  formatBytesCompact,
+  isValidGithubRepoSlug,
+  loadAppUpdateInfo,
+  normalizeGithubRepoInput,
+  subscribeDesktopUpdateProgress,
+} from '../lib/githubUpdates';
+import type {
+  GithubUpdateCheckResult,
+  UpdateDownloadProgress,
+} from '../lib/localFolderSync';
 import type { EnrichedSkuItem, ProductRecord, UserPreferences } from '../types/inventory';
 
 interface SettingsViewProps {
@@ -67,6 +86,17 @@ export function SettingsView({
   const [classBMaxPct, setClassBMaxPct] = useState(preferences.classBMaxPct);
   const [isSavingGeneral, setIsSavingGeneral] = useState(false);
 
+  // GitHub Releases update state
+  const [appVersion, setAppVersion] = useState<string>('Web');
+  const [isDesktopRuntime, setIsDesktopRuntime] = useState(false);
+  const [defaultGithubRepo, setDefaultGithubRepo] = useState('');
+  const [githubRepoInput, setGithubRepoInput] = useState(preferences.githubRepo || '');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<GithubUpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<UpdateDownloadProgress | null>(null);
+
   useEffect(() => {
     setAutoSyncMinutes(preferences.autoSyncMinutes);
     setLowStockThreshold(preferences.lowStockThreshold);
@@ -78,6 +108,82 @@ export function SettingsView({
     preferences.classAMaxPct,
     preferences.classBMaxPct,
   ]);
+
+  useEffect(() => {
+    let active = true;
+    void loadAppUpdateInfo().then((info) => {
+      if (!active) return;
+      setAppVersion(info.version);
+      setIsDesktopRuntime(info.isDesktop);
+      setDefaultGithubRepo(info.defaultGithubRepo);
+      setGithubRepoInput((prev) => prev || preferences.githubRepo || info.defaultGithubRepo || '');
+    });
+    const unsubscribe = subscribeDesktopUpdateProgress((progress) => {
+      if (!active) return;
+      setDownloadProgress(progress);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [preferences.githubRepo]);
+
+  const handleCheckGithubUpdates = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setUpdateError(null);
+    setDownloadProgress(null);
+
+    const normalized = normalizeGithubRepoInput(githubRepoInput || defaultGithubRepo);
+    if (!isValidGithubRepoSlug(normalized)) {
+      setUpdateError(
+        'Enter your GitHub repository in owner/repo format (for example, username/sales-for-microbiz).'
+      );
+      return;
+    }
+
+    setGithubRepoInput(normalized);
+    if (normalized !== preferences.githubRepo) {
+      await onSaveWorkspaceSettings({ githubRepo: normalized });
+    }
+
+    setCheckingUpdate(true);
+    try {
+      const result = await checkGithubForUpdates(normalized);
+      setUpdateResult(result);
+    } catch (err) {
+      setUpdateResult(null);
+      setUpdateError(
+        err instanceof Error ? err.message : 'Unable to check GitHub for updates right now.'
+      );
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadAndInstall = async () => {
+    if (!updateResult?.installerAsset || installingUpdate) return;
+    setUpdateError(null);
+    setInstallingUpdate(true);
+    setDownloadProgress({
+      phase: 'downloading',
+      downloadedBytes: 0,
+      totalBytes: updateResult.installerAsset.size,
+      percent: 0,
+    });
+
+    try {
+      await downloadAndInstallDesktopUpdate({
+        downloadUrl: updateResult.installerAsset.downloadUrl,
+        fileName: updateResult.installerAsset.name,
+      });
+    } catch (err) {
+      setInstallingUpdate(false);
+      setDownloadProgress(null);
+      setUpdateError(
+        err instanceof Error ? err.message : 'Failed to download or launch the update installer.'
+      );
+    }
+  };
 
   // Count how many products are currently assigned to each liquor type (case-insensitive)
   const productCountsByUpper = useMemo(() => {
@@ -592,7 +698,189 @@ export function SettingsView({
         </form>
       </section>
 
-      {/* Section 3: Archived Products */}
+      {/* Section 3: App Updates (GitHub Releases) */}
+      <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">App Updates (GitHub)</h2>
+            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+              Check your GitHub Releases for newer Windows installer builds. Installing an update
+              preserves your local inventory, edits, photos, and settings.
+            </p>
+          </div>
+          <span className="text-xs font-mono tabular-nums text-slate-600 shrink-0">
+            {isDesktopRuntime ? `Installed v${appVersion}` : 'Web Preview'}
+          </span>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <form
+            onSubmit={(e) => void handleCheckGithubUpdates(e)}
+            className="flex flex-col sm:flex-row sm:items-end gap-3"
+          >
+            <div className="flex-1">
+              <label
+                htmlFor="settings-github-repo"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                GitHub Repository
+              </label>
+              <input
+                id="settings-github-repo"
+                type="text"
+                value={githubRepoInput}
+                onChange={(e) => setGithubRepoInput(e.target.value)}
+                placeholder="owner/repo or https://github.com/owner/repo"
+                className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={checkingUpdate || installingUpdate}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {checkingUpdate ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              {checkingUpdate ? 'Checking GitHub...' : 'Check GitHub for Updates'}
+            </button>
+          </form>
+
+          {updateError && (
+            <div className="flex items-start gap-2.5 p-3.5 rounded-lg border border-red-200 bg-red-50 text-xs text-red-800">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+              <span className="leading-relaxed">{updateError}</span>
+            </div>
+          )}
+
+          {updateResult && (
+            <div className="border border-slate-200 rounded-lg p-4 bg-slate-50/70 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900">
+                    {isDesktopRuntime && !updateResult.updateAvailable ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>You are up to date ({updateResult.tagName})</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="w-4 h-4 text-blue-700 shrink-0" />
+                        <span>
+                          {isDesktopRuntime
+                            ? `Update available: ${updateResult.tagName}`
+                            : `Latest GitHub release: ${updateResult.tagName}`}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-slate-500 font-mono tabular-nums">
+                    {updateResult.repo}
+                    {updateResult.publishedAt
+                      ? ` · Published ${updateResult.publishedAt.slice(0, 10)}`
+                      : ''}
+                    {updateResult.installerAsset
+                      ? ` · ${updateResult.installerAsset.name} (${formatBytesCompact(updateResult.installerAsset.size)})`
+                      : ''}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {updateResult.installerAsset ? (
+                    isDesktopRuntime ? (
+                      <button
+                        type="button"
+                        disabled={installingUpdate}
+                        onClick={() => void handleDownloadAndInstall()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        {installingUpdate ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        {installingUpdate
+                          ? downloadProgress?.phase === 'launching'
+                            ? 'Launching Installer...'
+                            : 'Downloading...'
+                          : updateResult.updateAvailable
+                            ? 'Download & Install Update'
+                            : 'Reinstall Latest'}
+                      </button>
+                    ) : (
+                      <a
+                        href={updateResult.installerAsset.downloadUrl}
+                        download={updateResult.installerAsset.name}
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download Installer (.exe)
+                      </a>
+                    )
+                  ) : null}
+
+                  <a
+                    href={updateResult.releaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    View Release
+                  </a>
+                </div>
+              </div>
+
+              {downloadProgress && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-xs text-slate-600 font-mono tabular-nums">
+                    <span>
+                      {downloadProgress.phase === 'launching'
+                        ? 'Starting Windows installer — app will close to finish updating...'
+                        : `Downloading ${formatBytesCompact(downloadProgress.downloadedBytes)}${
+                            downloadProgress.totalBytes > 0
+                              ? ` / ${formatBytesCompact(downloadProgress.totalBytes)}`
+                              : ''
+                          }`}
+                    </span>
+                    {downloadProgress.totalBytes > 0 && <span>{downloadProgress.percent}%</span>}
+                  </div>
+                  <progress
+                    aria-label="Update download progress"
+                    max={100}
+                    value={
+                      downloadProgress.totalBytes > 0
+                        ? Math.max(4, Math.min(100, downloadProgress.percent))
+                        : undefined
+                    }
+                    className="w-full h-2 rounded-full overflow-hidden accent-blue-700"
+                  />
+                </div>
+              )}
+
+              {updateResult.releaseNotes && (
+                <p className="text-xs text-slate-600 whitespace-pre-line leading-relaxed pt-2 border-t border-slate-200">
+                  {updateResult.releaseNotes}
+                </p>
+              )}
+
+              {!updateResult.installerAsset && (
+                <p className="text-xs text-amber-800">
+                  No Windows <span className="font-mono">.exe</span> installer asset was attached to
+                  this release. Open the release on GitHub to view available files.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Section 4: Archived Products */}
       <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
         <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">

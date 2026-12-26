@@ -44,13 +44,16 @@ import {
   ProductImagePickerModal,
   type ProductImageTarget,
 } from './ProductImagePickerModal';
+import { ItemCostHistoryPanel } from './ItemCostHistoryPanel';
 import {
   VENDOR_TYPE_META,
   type AbcTier,
+  type CostHistoryEntry,
   type EnrichedSkuItem,
   type MovementRecord,
   type ProductOverride,
   type ProductRecord,
+  type SalesRecord,
   type StockHealth,
   type VendorType,
 } from '../types/inventory';
@@ -61,6 +64,9 @@ interface StockLevelsViewProps {
   allProducts: ProductRecord[];
   syncedProducts: ProductRecord[];
   movements: MovementRecord[];
+  allMovements: MovementRecord[];
+  allSales: SalesRecord[];
+  costHistory: Record<string, CostHistoryEntry[]>;
   vendorTypes: Record<string, VendorType>;
   vendorNames: Record<string, string>;
   productOverrides: Record<string, ProductOverride>;
@@ -239,6 +245,9 @@ export function StockLevelsView({
   allProducts,
   syncedProducts,
   movements,
+  allMovements,
+  allSales,
+  costHistory,
   vendorTypes,
   vendorNames,
   productOverrides,
@@ -3155,6 +3164,15 @@ export function StockLevelsView({
                 </p>
               </div>
             </div>
+
+            {/* On-demand Cost History chart & log */}
+            <ItemCostHistoryPanel
+              item={selectedSku}
+              movements={allMovements}
+              sales={allSales}
+              trackedHistory={costHistory}
+              vendorNames={vendorNames}
+            />
 
             {/* Recent PO / Receiving & Transfer activity */}
             <div>

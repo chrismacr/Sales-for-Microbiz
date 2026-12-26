@@ -1,4 +1,5 @@
 import { compressProductPhotoBlob } from './localStore';
+import { base64ToUint8Array, isTauriApp, tauriInvoke } from './localFolderSync';
 
 export interface ProductImageCandidate {
   id: string;
@@ -15,6 +16,11 @@ export interface ProductImageSearchResponse {
   provider: string;
   results: ProductImageCandidate[];
   warning?: string;
+}
+
+interface TauriProxiedImagePayload {
+  contentType: string;
+  base64: string;
 }
 
 const CLIENT_SEARCH_CACHE = new Map<string, ProductImageSearchResponse>();
@@ -88,22 +94,36 @@ export async function searchProductImages(
     return cached;
   }
 
-  const response = await fetch(`/api/image-search?q=${encodeURIComponent(normalized)}`, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-    signal,
-  });
+  let data: ProductImageSearchResponse & { error?: string };
 
-  const contentType = response.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) {
-    throw new Error(
-      'Image search service is unavailable in this environment. You can still paste an image or upload a file.'
-    );
-  }
+  if (isTauriApp()) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    data = await tauriInvoke<ProductImageSearchResponse>('search_product_images', {
+      query: normalized,
+    });
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+  } else {
+    const response = await fetch(`/api/image-search?q=${encodeURIComponent(normalized)}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal,
+    });
 
-  const data = (await response.json()) as ProductImageSearchResponse & { error?: string };
-  if (!response.ok) {
-    throw new Error(data.error || `Image search failed (HTTP ${response.status}).`);
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(
+        'Image search service is unavailable in this environment. You can still paste an image or upload a file.'
+      );
+    }
+
+    data = (await response.json()) as ProductImageSearchResponse & { error?: string };
+    if (!response.ok) {
+      throw new Error(data.error || `Image search failed (HTTP ${response.status}).`);
+    }
   }
 
   const result: ProductImageSearchResponse = {
@@ -124,7 +144,24 @@ export async function searchProductImages(
   return result;
 }
 
+export async function fetchTauriImageDataUrl(rawUrl: string): Promise<string> {
+  const payload = await tauriInvoke<TauriProxiedImagePayload>('fetch_product_image', {
+    rawUrl,
+  });
+  return `data:${payload.contentType};base64,${payload.base64}`;
+}
+
 async function fetchImageBlobViaProxy(rawUrl: string): Promise<Blob> {
+  if (isTauriApp()) {
+    const payload = await tauriInvoke<TauriProxiedImagePayload>('fetch_product_image', {
+      rawUrl,
+    });
+    const bytes = base64ToUint8Array(payload.base64);
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    return new Blob([copy.buffer], { type: payload.contentType || 'image/jpeg' });
+  }
+
   const res = await fetch(buildImageProxyUrl(rawUrl), { method: 'GET' });
   if (!res.ok) {
     const contentType = res.headers.get('content-type') || '';

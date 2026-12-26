@@ -118,6 +118,18 @@ export interface SalesRecord {
   saleShift?: SaleShift;
 }
 
+export type CostHistorySource = 'po_received' | 'dbf_sync' | 'manual_edit' | 'invoice';
+
+export interface CostHistoryEntry {
+  date: string; // YYYY-MM-DD
+  unitCost: number;
+  source: CostHistorySource;
+  vendor?: string;
+  ref?: string;
+  qty?: number;
+  sku?: string;
+}
+
 export interface MovementRecord {
   poNo: string;
   date: string; // YYYY-MM-DD
@@ -200,6 +212,7 @@ export interface UserPreferences {
   liquorTypes: string[];
   deletedSkus: string[]; // Uppercase SKU keys deleted by the user
   archivedSkus: string[]; // Uppercase SKU keys archived by the user (hidden from stock/ordering, kept in sales history)
+  githubRepo: string; // Optional GitHub owner/repo for checking app releases (e.g. myuser/sales-for-microbiz)
 }
 
 export interface InventorySnapshotMeta {

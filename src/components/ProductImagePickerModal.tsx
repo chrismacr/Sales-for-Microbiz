@@ -20,10 +20,12 @@ import {
   buildImageProxyUrl,
   buildSimplifiedImageQuery,
   fetchAndCompressRemoteImage,
+  fetchTauriImageDataUrl,
   isHttpImageUrl,
   ProductImageCandidate,
   searchProductImages,
 } from '../lib/imageSearch';
+import { isTauriApp } from '../lib/localFolderSync';
 import { compressProductPhotoBlob } from '../lib/localStore';
 
 export interface ProductImageTarget {
@@ -71,6 +73,7 @@ export const ProductImagePickerModal: React.FC<ProductImagePickerModalProps> = (
 
   // Track thumbnails that failed direct load -> retry once via proxy -> hide if still broken
   const [proxiedThumbIds, setProxiedThumbIds] = useState<Record<string, true>>({});
+  const [tauriThumbDataUrls, setTauriThumbDataUrls] = useState<Record<string, string>>({});
   const [brokenIds, setBrokenIds] = useState<Record<string, true>>({});
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -110,6 +113,7 @@ export const ProductImagePickerModal: React.FC<ProductImagePickerModalProps> = (
     setSearchWarning(null);
     setApplyError(null);
     setProxiedThumbIds({});
+    setTauriThumbDataUrls({});
     setBrokenIds({});
 
     try {
@@ -362,6 +366,15 @@ export const ProductImagePickerModal: React.FC<ProductImagePickerModalProps> = (
   const handleThumbError = (candidate: ProductImageCandidate) => {
     if (!proxiedThumbIds[candidate.id]) {
       setProxiedThumbIds((prev) => ({ ...prev, [candidate.id]: true }));
+      if (isTauriApp()) {
+        void fetchTauriImageDataUrl(candidate.thumbnailUrl)
+          .then((dataUrl) => {
+            setTauriThumbDataUrls((prev) => ({ ...prev, [candidate.id]: dataUrl }));
+          })
+          .catch(() => {
+            setBrokenIds((prev) => ({ ...prev, [candidate.id]: true }));
+          });
+      }
     } else {
       setBrokenIds((prev) => ({ ...prev, [candidate.id]: true }));
     }
@@ -736,7 +749,9 @@ export const ProductImagePickerModal: React.FC<ProductImagePickerModalProps> = (
                     {visibleResults.map((candidate) => {
                       const isApplying = applyingId === candidate.id;
                       const thumbSrc = proxiedThumbIds[candidate.id]
-                        ? buildImageProxyUrl(candidate.thumbnailUrl)
+                        ? isTauriApp()
+                          ? tauriThumbDataUrls[candidate.id] || candidate.thumbnailUrl
+                          : buildImageProxyUrl(candidate.thumbnailUrl)
                         : candidate.thumbnailUrl;
 
                       return (

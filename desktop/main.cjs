@@ -130,6 +130,241 @@ function registerDesktopIpc() {
       poHi: readEntry(poHiEntry),
     };
   });
+
+  const desktopPkg = (() => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+    } catch {
+      return {};
+    }
+  })();
+
+  const GITHUB_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+  const TRUSTED_RELEASE_HOSTS = new Set([
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+    'github-releases.githubusercontent.com',
+  ]);
+  const MAX_INSTALLER_BYTES = 500 * 1024 * 1024; // 500 MB safety ceiling
+
+  function parseSemverParts(raw) {
+    const m = String(raw || '')
+      .trim()
+      .replace(/^v/i, '')
+      .match(/^(\d+)\.(\d+)\.(\d+)/);
+    if (!m) return [0, 0, 0];
+    return [Number(m[1]), Number(m[2]), Number(m[3])];
+  }
+
+  function compareSemver(a, b) {
+    const pa = parseSemverParts(a);
+    const pb = parseSemverParts(b);
+    for (let i = 0; i < 3; i++) {
+      if (pa[i] !== pb[i]) return pa[i] - pb[i];
+    }
+    return 0;
+  }
+
+  function assertTrustedGithubDownloadUrl(rawUrl) {
+    let parsed;
+    try {
+      parsed = new URL(String(rawUrl || '').trim());
+    } catch {
+      throw new Error('Invalid update download link.');
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('Update downloads must use HTTPS.');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (!TRUSTED_RELEASE_HOSTS.has(host)) {
+      throw new Error('Update download link is not from a trusted GitHub Releases host.');
+    }
+    return parsed.toString();
+  }
+
+  ipcMain.handle('desktop:get-app-info', async () => {
+    const rawRepo = typeof desktopPkg.githubRepo === 'string' ? desktopPkg.githubRepo.trim() : '';
+    return {
+      version: app.getVersion(),
+      defaultGithubRepo: GITHUB_REPO_RE.test(rawRepo) ? rawRepo : '',
+      platform: process.platform,
+    };
+  });
+
+  ipcMain.handle('desktop:check-github-update', async (_event, repoSlug) => {
+    const cleanRepo = String(repoSlug || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+    if (!GITHUB_REPO_RE.test(cleanRepo)) {
+      throw new Error('Enter a valid GitHub repository in owner/repo format.');
+    }
+
+    const currentVersion = app.getVersion();
+    const res = await fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest`, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `Sales-for-Microbiz/${currentVersion}`,
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (res.status === 404) {
+      throw new Error(`No published GitHub Releases found for ${cleanRepo}.`);
+    }
+    if (res.status === 403) {
+      throw new Error('GitHub API rate limit reached. Please try again in a few minutes.');
+    }
+    if (!res.ok) {
+      throw new Error(`GitHub returned HTTP ${res.status} while checking for updates.`);
+    }
+
+    const release = await res.json();
+    const tagName = String(release.tag_name || '').trim();
+    const latestVersion = tagName.replace(/^v/i, '') || currentVersion;
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const exeAsset =
+      assets.find((a) => a && typeof a.name === 'string' && /\.exe$/i.test(a.name)) || null;
+
+    return {
+      repo: cleanRepo,
+      currentVersion,
+      latestVersion,
+      updateAvailable: compareSemver(latestVersion, currentVersion) > 0,
+      tagName: tagName || `v${latestVersion}`,
+      releaseName: String(release.name || tagName || `v${latestVersion}`),
+      releaseNotes: String(release.body || '').trim(),
+      publishedAt: String(release.published_at || ''),
+      releaseUrl: isSafeExternalUrl(release.html_url) ? release.html_url : `https://github.com/${cleanRepo}/releases`,
+      installerAsset: exeAsset && isSafeExternalUrl(exeAsset.browser_download_url)
+        ? {
+            name: String(exeAsset.name),
+            size: Number(exeAsset.size) || 0,
+            downloadUrl: String(exeAsset.browser_download_url),
+          }
+        : null,
+    };
+  });
+
+  ipcMain.handle('desktop:download-install-update', async (_event, payload) => {
+    const rawUrl = payload && typeof payload.downloadUrl === 'string' ? payload.downloadUrl : '';
+    const rawName = payload && typeof payload.fileName === 'string' ? payload.fileName : 'Sales-for-Microbiz-Setup.exe';
+
+    let currentUrl = assertTrustedGithubDownloadUrl(rawUrl);
+    const baseName = path.basename(rawName).replace(/[^A-Za-z0-9._-]/g, '_');
+    const safeFileName = /\.exe$/i.test(baseName) ? baseName : `${baseName}.exe`;
+
+    const updatesDir = path.resolve(app.getPath('temp'), 'sales-for-microbiz-updates');
+    fs.mkdirSync(updatesDir, { recursive: true });
+    const destPath = path.resolve(updatesDir, safeFileName);
+    if (!destPath.startsWith(updatesDir + path.sep)) {
+      throw new Error('Invalid installer destination path.');
+    }
+
+    const emitProgress = (data) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('desktop:update-progress', data);
+      }
+    };
+
+    let response = null;
+    for (let hop = 0; hop < 6; hop++) {
+      const res = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'User-Agent': `Sales-for-Microbiz/${app.getVersion()}`,
+          Accept: 'application/octet-stream',
+        },
+        signal: AbortSignal.timeout(120000),
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) {
+          throw new Error('GitHub download redirect was missing a destination.');
+        }
+        const nextUrl = new URL(location, currentUrl).toString();
+        currentUrl = assertTrustedGithubDownloadUrl(nextUrl);
+        continue;
+      }
+
+      if (!res.ok) {
+        throw new Error(`Failed to download update installer (HTTP ${res.status}).`);
+      }
+      response = res;
+      break;
+    }
+
+    if (!response || !response.body) {
+      throw new Error('Could not start installer download from GitHub.');
+    }
+
+    const totalBytes = Number.parseInt(response.headers.get('content-length') || '0', 10) || 0;
+    if (totalBytes > MAX_INSTALLER_BYTES) {
+      throw new Error('Installer file exceeds maximum allowed size.');
+    }
+
+    const writeStream = fs.createWriteStream(destPath);
+    const reader = response.body.getReader();
+    let downloadedBytes = 0;
+    let lastEmitTs = 0;
+
+    try {
+      emitProgress({ phase: 'downloading', downloadedBytes: 0, totalBytes, percent: 0 });
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+
+        downloadedBytes += value.byteLength;
+        if (downloadedBytes > MAX_INSTALLER_BYTES) {
+          throw new Error('Installer download exceeded maximum allowed size.');
+        }
+
+        if (!writeStream.write(Buffer.from(value))) {
+          await new Promise((resolve) => writeStream.once('drain', resolve));
+        }
+
+        const now = Date.now();
+        if (now - lastEmitTs >= 120) {
+          lastEmitTs = now;
+          const percent = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+          emitProgress({ phase: 'downloading', downloadedBytes, totalBytes, percent });
+        }
+      }
+
+      await new Promise((resolve, reject) => {
+        writeStream.on('finish', resolve);
+        writeStream.on('error', reject);
+        writeStream.end();
+      });
+    } catch (err) {
+      writeStream.destroy();
+      try {
+        if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+      } catch {
+        // ignore cleanup errors
+      }
+      throw err;
+    }
+
+    if (downloadedBytes === 0) {
+      throw new Error('Downloaded installer file was empty.');
+    }
+
+    emitProgress({ phase: 'launching', downloadedBytes, totalBytes: downloadedBytes, percent: 100 });
+
+    const openErr = await shell.openPath(destPath);
+    if (openErr) {
+      throw new Error(`Downloaded installer, but Windows could not open it: ${openErr}`);
+    }
+
+    // Close the running desktop app shortly after launching NSIS so files can be updated cleanly
+    setTimeout(() => {
+      app.quit();
+    }, 900);
+
+    return { launched: true, filePath: destPath };
+  });
 }
 
 function startStaticServer() {
