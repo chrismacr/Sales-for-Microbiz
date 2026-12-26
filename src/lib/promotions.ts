@@ -177,6 +177,9 @@ interface RawDealSeed {
   notes: string;
   nextHigherCostDate: string | null;
   nextHigherCost: number | null;
+  latestRestockDate: string | null;
+  latestRestockCost: number | null;
+  latestRestockPoNo: string | null;
 }
 
 export function buildPromotionsReport(params: {
@@ -349,10 +352,20 @@ export function buildPromotionsReport(params: {
     const prod = productByCanonical.get(cKey);
     const receipts = receiptsBySku.get(cKey) ?? [];
 
-    // Find next higher-cost receipt after startDate (if any)
-    const nextHigher = receipts.find(
-      (r) => r.date > promo.startDate && promo.dealUnitCost > 0 && r.unitCost >= promo.dealUnitCost * 1.03
+    // Find next higher-cost receipt after startDate and check the most recent PO receipt
+    const regularRef =
+      promo.regularUnitCost > 0
+        ? promo.regularUnitCost
+        : Math.max(prod?.unitCost ?? 0, promo.dealUnitCost);
+    const dealRef = promo.dealUnitCost > 0 ? promo.dealUnitCost : prod?.unitCost ?? 0;
+    const saneCeiling = regularRef > 0 ? regularRef * 1.5 : Infinity;
+    const laterReceipts = receipts.filter(
+      (r) => r.date > promo.startDate && r.unitCost <= saneCeiling
     );
+    const nextHigher = laterReceipts.find(
+      (r) => dealRef > 0 && r.unitCost >= dealRef * 1.03
+    );
+    const latestAfter = laterReceipts.length > 0 ? laterReceipts[laterReceipts.length - 1] : null;
 
     const startMs = parseIsoMs(promo.startDate);
     const endMs = promo.endDate ? parseIsoMs(promo.endDate) : startMs + 30 * 86_400_000;
@@ -370,11 +383,8 @@ export function buildPromotionsReport(params: {
       startDate: promo.startDate,
       explicitEndDate: promo.endDate,
       dealQty: promo.dealQty,
-      dealUnitCost: promo.dealUnitCost > 0 ? promo.dealUnitCost : prod?.unitCost ?? 0,
-      regularUnitCost:
-        promo.regularUnitCost > 0
-          ? promo.regularUnitCost
-          : Math.max(prod?.unitCost ?? 0, promo.dealUnitCost),
+      dealUnitCost: dealRef,
+      regularUnitCost: regularRef,
       promoPrice: promo.promoPrice,
       vendor:
         promo.vendor ||
@@ -384,6 +394,9 @@ export function buildPromotionsReport(params: {
       notes: promo.notes || '',
       nextHigherCostDate: nextHigher?.date ?? null,
       nextHigherCost: nextHigher?.unitCost ?? null,
+      latestRestockDate: latestAfter?.date ?? null,
+      latestRestockCost: latestAfter?.unitCost ?? null,
+      latestRestockPoNo: latestAfter?.poNo || null,
     });
   }
 
@@ -392,16 +405,12 @@ export function buildPromotionsReport(params: {
 
   for (const [cKey, receipts] of receiptsBySku.entries()) {
     if (IGNORED_AUTO_SKUS.has(cKey)) continue;
+    // Require at least 2 supplier PO receipts so we can prove cost actually dropped vs prior POs
+    if (receipts.length < 2) continue;
+
     const prod = productByCanonical.get(cKey);
-    const productCurrentCost = prod?.unitCost ?? 0;
 
-    // Need at least 2 distinct cost points (either multiple receipts or current product cost > receipt cost)
-    const allKnownCosts = receipts.map((r) => r.unitCost);
-    if (productCurrentCost > 0) allKnownCosts.push(productCurrentCost);
-    const overallUpperBaseline = allKnownCosts.length > 0 ? Math.max(...allKnownCosts) : 0;
-    if (overallUpperBaseline <= 0) continue;
-
-    // Merge consecutive deal receipts for the same SKU within 7 days at ~same cost (within 1.5%)
+    // Merge consecutive deal receipts for the same SKU within 7 days at ~same cost (within 2%)
     interface MergedDealBatch {
       startDate: string;
       lastDate: string;
@@ -416,32 +425,22 @@ export function buildPromotionsReport(params: {
 
     const batches: MergedDealBatch[] = [];
 
-    for (let i = 0; i < receipts.length; i++) {
+    for (let i = 1; i < receipts.length; i++) {
       const r = receipts[i];
 
-      // Establish baseline regular cost from prior receipts (up to last 6) — or fallback to subsequent/current higher costs
+      // Establish baseline regular cost strictly from prior supplier PO receipts (up to last 6)
+      // so normal historical price inflation or product.dbf average-cost differences never invent fake deals.
       const priorCosts = receipts.slice(Math.max(0, i - 6), i).map((x) => x.unitCost);
-      let regularCost = 0;
-      if (priorCosts.length > 0) {
-        // Use the higher of prior median and prior max-typical (75th percentile) so two back-to-back deals don't erase the regular cost
-        const sortedPrior = [...priorCosts].sort((a, b) => a - b);
-        const p75 = sortedPrior[Math.min(sortedPrior.length - 1, Math.floor(sortedPrior.length * 0.75))];
-        regularCost = Math.max(median(priorCosts), p75);
-      } else {
-        const laterHigher = receipts
-          .slice(i + 1)
-          .map((x) => x.unitCost)
-          .filter((c) => c > r.unitCost * (1 + dropRatioThreshold));
-        if (laterHigher.length > 0) {
-          regularCost = median(laterHigher);
-        } else if (productCurrentCost > r.unitCost * (1 + dropRatioThreshold)) {
-          regularCost = productCurrentCost;
-        }
-      }
+      if (priorCosts.length === 0) continue;
+
+      const sortedPrior = [...priorCosts].sort((a, b) => a - b);
+      const p75 = sortedPrior[Math.min(sortedPrior.length - 1, Math.floor(sortedPrior.length * 0.75))];
+      const regularCost = Math.max(median(priorCosts), p75);
 
       if (regularCost <= 0) continue;
       const dropRatio = (regularCost - r.unitCost) / regularCost;
-      if (dropRatio < dropRatioThreshold) continue;
+      // Ignore drops below threshold or extreme >65% drops (typically case-cost vs bottle-cost data entry errors)
+      if (dropRatio < dropRatioThreshold || dropRatio > 0.65) continue;
 
       // Merge into previous batch if within 7 days and similar deal unit cost
       const prevBatch = batches[batches.length - 1];
@@ -483,10 +482,15 @@ export function buildPromotionsReport(params: {
       if (overlapsManual) continue;
 
       const avgDealCost = b.weightedCostSum / Math.max(1, b.qty);
-      // Find first receipt after this batch where cost went back up (by >= 3% over deal cost)
-      const nextHigher = receipts
+      const saneCeiling = b.regularCost * 1.5;
+      const laterReceipts = receipts
         .slice(b.endIdx + 1)
-        .find((r) => r.date > b.lastDate && r.unitCost >= avgDealCost * 1.03);
+        .filter((r) => r.date > b.lastDate && r.unitCost <= saneCeiling);
+
+      // First receipt after this batch where cost went back up (used to cap the deal evaluation window)
+      const nextHigher = laterReceipts.find((r) => r.unitCost >= avgDealCost * 1.03);
+      // Most recent supplier PO receipt after this batch (used to verify whether cost is STILL up today)
+      const latestAfter = laterReceipts.length > 0 ? laterReceipts[laterReceipts.length - 1] : null;
 
       const displayName = prod ? formatItemName(prod.name) || prod.name : b.sku;
       const dropPctRounded = Math.round(((b.regularCost - avgDealCost) / b.regularCost) * 100);
@@ -506,7 +510,19 @@ export function buildPromotionsReport(params: {
         notes: '',
         nextHigherCostDate: nextHigher?.date ?? null,
         nextHigherCost: nextHigher?.unitCost ?? null,
+        latestRestockDate: latestAfter?.date ?? null,
+        latestRestockCost: latestAfter?.unitCost ?? null,
+        latestRestockPoNo: latestAfter?.poNo || null,
       });
+    }
+  }
+
+  // Track the most recent deal startDate per SKU so older superseded deals don't trigger current price alerts
+  const latestDealStartBySku = new Map<string, string>();
+  for (const seed of seeds) {
+    const prev = latestDealStartBySku.get(seed.canonicalSku);
+    if (!prev || seed.startDate > prev) {
+      latestDealStartBySku.set(seed.canonicalSku, seed.startDate);
     }
   }
 
@@ -704,20 +720,24 @@ export function buildPromotionsReport(params: {
       }
     }
 
-    // Price Reset Alert: check if deal stock depleted or a newer PO returned cost to normal,
-    // yet current shelf price (or most recent sale price) still looks stuck at promo level.
+    // Price Reset Alert: check ONLY the most recent deal for this SKU.
+    // Never use product.dbf weighted-average cost to claim a PO restock rose — require an actual
+    // subsequent PO receipt whose LATEST cost is still >= 3% above the deal cost.
     const latestSkuSale = skuSales.length > 0 ? skuSales[skuSales.length - 1] : null;
+    const highestShelfPrice = prod
+      ? Math.max(Number(prod.retailPrice) || 0, Number(prod.nightPrice) || 0)
+      : 0;
     const latestPriceObserved =
-      currentProductPrice > 0
-        ? currentProductPrice
+      highestShelfPrice > 0
+        ? highestShelfPrice
         : latestSkuSale && latestSkuSale.qty > 0
           ? latestSkuSale.revenue / latestSkuSale.qty
           : 0;
 
     const dealStockDepleted = dealQty > 0 && remainingDealUnits <= 0;
     const costReturnedHigher =
-      (seed.nextHigherCost !== null && seed.nextHigherCost >= seed.dealUnitCost * 1.03) ||
-      (currentProductCost > 0 && currentProductCost >= seed.dealUnitCost * 1.03);
+      seed.latestRestockCost !== null &&
+      seed.latestRestockCost >= seed.dealUnitCost * 1.03;
 
     // Expected normal price if keeping the baseline (or deal) markup on regular cost
     const referenceRegularPrice =
@@ -730,9 +750,11 @@ export function buildPromotionsReport(params: {
     let needsPriceReset = false;
     let priceResetReason: string | null = null;
 
-    // Only flag recent/relevant deals (within last 180 days of referenceToday) so ancient historical deals don't spam alerts
+    const isLatestDealForSku =
+      latestDealStartBySku.get(seed.canonicalSku) === seed.startDate;
     const daysSinceStart = diffDaysInclusive(seed.startDate, referenceToday);
     if (
+      isLatestDealForSku &&
       daysSinceStart <= 180 &&
       (dealStockDepleted || costReturnedHigher) &&
       latestPriceObserved > 0 &&
@@ -740,9 +762,13 @@ export function buildPromotionsReport(params: {
       latestPriceObserved <= referenceRegularPrice * 0.955
     ) {
       needsPriceReset = true;
-      priceResetReason = costReturnedHigher
-        ? `Restock cost rose back to $${(seed.nextHigherCost ?? currentProductCost).toFixed(2)}, but shelf price ($${latestPriceObserved.toFixed(2)}) is still below regular ($${referenceRegularPrice.toFixed(2)}).`
-        : `Deal batch (${dealQty} units) has sold through, but shelf price ($${latestPriceObserved.toFixed(2)}) still looks like the sale price.`;
+      if (costReturnedHigher && seed.latestRestockCost !== null) {
+        const poRef = seed.latestRestockPoNo ? `PO #${seed.latestRestockPoNo}` : 'Latest PO';
+        const poDatePart = seed.latestRestockDate ? ` on ${seed.latestRestockDate}` : '';
+        priceResetReason = `${poRef}${poDatePart} came in at $${seed.latestRestockCost.toFixed(2)} (up from $${seed.dealUnitCost.toFixed(2)} deal cost), while current shelf price ($${latestPriceObserved.toFixed(2)}) is still below regular ($${referenceRegularPrice.toFixed(2)}).`;
+      } else {
+        priceResetReason = `Deal batch (${dealQty} units) has sold through, but current shelf price ($${latestPriceObserved.toFixed(2)}) still looks below regular ($${referenceRegularPrice.toFixed(2)}).`;
+      }
     }
 
     const costDropPct =
