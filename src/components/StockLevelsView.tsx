@@ -810,6 +810,36 @@ export function StockLevelsView({
   const safePage = Math.min(page, pageCount - 1);
   const visibleCards = filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
 
+  const goToPage = (targetPage: number) => {
+    const clamped = Math.max(0, Math.min(pageCount - 1, targetPage));
+    setPage(clamped);
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  };
+
+  const paginationItems = useMemo(() => {
+    const itemsList: Array<number | 'ellipsis-left' | 'ellipsis-right'> = [];
+    if (pageCount <= 7) {
+      for (let i = 0; i < pageCount; i++) itemsList.push(i);
+      return itemsList;
+    }
+
+    itemsList.push(0);
+    const start = Math.max(1, safePage - 1);
+    const end = Math.min(pageCount - 2, safePage + 1);
+
+    if (start > 1) {
+      itemsList.push('ellipsis-left');
+    }
+    for (let i = start; i <= end; i++) {
+      itemsList.push(i);
+    }
+    if (end < pageCount - 2) {
+      itemsList.push('ellipsis-right');
+    }
+    itemsList.push(pageCount - 1);
+    return itemsList;
+  }, [pageCount, safePage]);
+
   const itemByKey = useMemo(() => {
     const map = new Map<string, EnrichedSkuItem>();
     for (const it of items) {
@@ -2114,36 +2144,65 @@ export function StockLevelsView({
       )}
 
       {/* Pagination */}
-      {pageCount > 1 && (
-        <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex items-center justify-between text-xs text-slate-600">
-          <span className="font-mono tabular-nums">
-            Page {safePage + 1} of {pageCount} ({filtered.length.toLocaleString()} products)
+      {filtered.length > 0 && (
+        <nav
+          aria-label="Product pages"
+          className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600"
+        >
+          <span className="font-mono tabular-nums text-slate-600">
+            Showing {(safePage * PAGE_SIZE + 1).toLocaleString()}–
+            {Math.min((safePage + 1) * PAGE_SIZE, filtered.length).toLocaleString()} of{' '}
+            {filtered.length.toLocaleString()} products · Page {safePage + 1} of {pageCount}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               disabled={safePage === 0}
-              onClick={() => {
-                setPage((p) => Math.max(0, p - 1));
-                window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-              }}
-              className="px-3 py-1.5 border border-slate-200 bg-white rounded-md hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+              onClick={() => goToPage(safePage - 1)}
+              className="px-3 py-1.5 border border-slate-200 bg-white rounded-md hover:bg-slate-50 hover:border-slate-300 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer transition-colors"
             >
               Previous
             </button>
+
+            <div className="flex items-center gap-1">
+              {paginationItems.map((entry) =>
+                typeof entry === 'number' ? (
+                  <button
+                    key={entry}
+                    type="button"
+                    aria-label={`Page ${entry + 1}`}
+                    aria-current={entry === safePage ? 'page' : undefined}
+                    onClick={() => goToPage(entry)}
+                    className={`min-w-[32px] h-8 px-2 font-mono tabular-nums text-xs rounded-md border transition-colors cursor-pointer ${
+                      entry === safePage
+                        ? 'bg-blue-700 text-white border-blue-700 font-semibold'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300'
+                    }`}
+                  >
+                    {entry + 1}
+                  </button>
+                ) : (
+                  <span
+                    key={entry}
+                    aria-hidden="true"
+                    className="px-1.5 text-slate-400 select-none font-mono"
+                  >
+                    …
+                  </span>
+                )
+              )}
+            </div>
+
             <button
               type="button"
               disabled={safePage >= pageCount - 1}
-              onClick={() => {
-                setPage((p) => Math.min(pageCount - 1, p + 1));
-                window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-              }}
-              className="px-3 py-1.5 border border-slate-200 bg-white rounded-md hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+              onClick={() => goToPage(safePage + 1)}
+              className="px-3 py-1.5 border border-slate-200 bg-white rounded-md hover:bg-slate-50 hover:border-slate-300 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer transition-colors"
             >
               Next
             </button>
           </div>
-        </div>
+        </nav>
       )}
 
       {/* Full-Screen Edit Product View */}

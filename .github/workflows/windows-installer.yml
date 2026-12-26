@@ -1,6 +1,12 @@
 name: Build Windows Installer
 
 on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
@@ -12,9 +18,10 @@ on:
         required: false
         type: boolean
         default: true
-  push:
-    tags:
-      - 'v*'
+
+concurrency:
+  group: build-windows-installer-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -66,7 +73,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish versioned GitHub Release
-        if: github.ref_type == 'tag' || inputs.publish_release == true
+        if: github.event_name == 'push' || inputs.publish_release == true
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -84,6 +91,7 @@ jobs:
             gh release upload $tag $exe.FullName --clobber
           } else {
             gh release create $tag $exe.FullName `
+              --target $env:GITHUB_SHA `
               --title "Sales for Microbiz $tag" `
               --notes "Native Windows installer (Rust + WebView2) for Sales for Microbiz ($tag). Installs cleanly over previous versions while preserving your local inventory, overrides, and settings."
           }

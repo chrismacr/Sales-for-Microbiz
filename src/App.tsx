@@ -3,7 +3,6 @@ import {
   AlertCircle,
   ArrowLeftRight,
   BarChart3,
-  FolderSync,
   Layers,
   RefreshCw,
   Settings,
@@ -12,7 +11,6 @@ import {
   X,
 } from 'lucide-react';
 import { AbcAnalysisView } from './components/AbcAnalysisView';
-import { DriveSyncView } from './components/DriveSyncView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrderingSuggestionsView } from './components/OrderingSuggestionsView';
@@ -88,6 +86,7 @@ import {
   type ProductOverride,
   type ProductRecord,
   type SalesRecord,
+  type SettingsSubTab,
   type SyncLogEntry,
   type SyncTrigger,
   type UserPreferences,
@@ -100,7 +99,6 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: typeof Layers }[] = [
   { id: 'sales', label: 'Sales Reports', icon: TrendingUp },
   { id: 'abc', label: 'ABC & Turnover', icon: BarChart3 },
   { id: 'transfers', label: 'Receiving & Vendors', icon: ArrowLeftRight },
-  { id: 'sync', label: 'Local Sync', icon: FolderSync },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -112,8 +110,14 @@ function WorkspaceApp() {
 
   // Navigation & UI state
   const [activeTab, setActiveTab] = useState<ActiveTab>('stock');
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('local-sync');
   const [toast, setToast] = useState<string | null>(null);
   const [syncBannerError, setSyncBannerError] = useState<string | null>(null);
+
+  const openSettingsTab = useCallback((subTab: SettingsSubTab) => {
+    setSettingsSubTab(subTab);
+    setActiveTab('settings');
+  }, []);
 
   // Local device-persisted state (localStorage + IndexedDB)
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
@@ -438,12 +442,12 @@ function WorkspaceApp() {
 
       if (desktopMode) {
         if (!targetDesktopPath) {
-          setActiveTab('sync');
+          openSettingsTab('local-sync');
           showToast('Choose a local Microbiz folder first.');
           return;
         }
       } else if (!browserFolderRef.current) {
-        setActiveTab('sync');
+        openSettingsTab('local-sync');
         showToast('Choose a local folder or select .dbf files first.');
         return;
       }
@@ -566,7 +570,7 @@ function WorkspaceApp() {
         setSyncProgressMsg(null);
       }
     },
-    [desktopMode, activePrefs, snapshot, processAndPersistTables, showToast]
+    [desktopMode, activePrefs, snapshot, processAndPersistTables, showToast, openSettingsTab]
   );
 
   const handleChooseLocalFolder = useCallback(async () => {
@@ -1466,7 +1470,7 @@ function WorkspaceApp() {
                 if (canAutoSyncFolder) {
                   void syncFromLocalFolder('drive_manual');
                 } else {
-                  setActiveTab('sync');
+                  openSettingsTab('local-sync');
                 }
               }}
               className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
@@ -1559,8 +1563,8 @@ function WorkspaceApp() {
               onUnlinkSku={handleUnlinkSku}
               onChangeVendorType={handleChangeVendorType}
               onChangeVendorName={handleChangeVendorName}
-              onGoToSync={() => setActiveTab('sync')}
-              onGoToSettings={() => setActiveTab('settings')}
+              onGoToSync={() => openSettingsTab('local-sync')}
+              onGoToSettings={() => openSettingsTab('archived')}
               isLoading={isLoadingData}
             />
           )}
@@ -1574,7 +1578,7 @@ function WorkspaceApp() {
               vendorNames={activePrefs.vendorNames}
               liquorTypes={activePrefs.liquorTypes}
               onSaveProductOverride={handleSaveProductOverride}
-              onGoToSync={() => setActiveTab('sync')}
+              onGoToSync={() => openSettingsTab('local-sync')}
               onNotify={showToast}
             />
           )}
@@ -1592,7 +1596,7 @@ function WorkspaceApp() {
               dateFilter={dateFilter}
               onChangeDateFilter={setDateFilter}
               periodLabel={periodLabel}
-              onGoToSync={() => setActiveTab('sync')}
+              onGoToSync={() => openSettingsTab('local-sync')}
               onNotify={showToast}
             />
           )}
@@ -1606,7 +1610,7 @@ function WorkspaceApp() {
               periodDays={dateBounds.spanDays}
               periodLabel={periodLabel}
               onSaveCutoffs={handleSaveAbcCutoffs}
-              onGoToSync={() => setActiveTab('sync')}
+              onGoToSync={() => openSettingsTab('local-sync')}
               onNotify={showToast}
             />
           )}
@@ -1621,17 +1625,18 @@ function WorkspaceApp() {
               onChangeVendorType={handleChangeVendorType}
               onChangeVendorName={handleChangeVendorName}
               onAddVendor={handleAddVendor}
-              onGoToSync={() => setActiveTab('sync')}
+              onGoToSync={() => openSettingsTab('local-sync')}
               onNotify={showToast}
             />
           )}
 
-          {activeTab === 'sync' && (
-            <DriveSyncView
+          {activeTab === 'settings' && (
+            <SettingsView
+              activeSubTab={settingsSubTab}
+              onChangeSubTab={setSettingsSubTab}
               isDesktopApp={desktopMode}
               canSyncLinkedFolder={canAutoSyncFolder}
               folderDbfFiles={folderDbfPreview}
-              preferences={activePrefs}
               snapshot={snapshot}
               syncLogs={syncLogs}
               isSyncing={isSyncing}
@@ -1639,13 +1644,7 @@ function WorkspaceApp() {
               onChooseLocalFolder={handleChooseLocalFolder}
               onSyncNow={() => syncFromLocalFolder('drive_manual')}
               onUploadLocalDbfs={handleUploadLocalDbfs}
-              onSaveSettings={handleSaveSettings}
               onRemapColumns={handleRemapColumns}
-            />
-          )}
-
-          {activeTab === 'settings' && (
-            <SettingsView
               preferences={activePrefs}
               items={enrichedItems}
               allProducts={products}

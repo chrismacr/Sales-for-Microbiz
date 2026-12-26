@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  FolderSync,
   Loader2,
   Pencil,
   Plus,
@@ -14,10 +15,12 @@ import {
   RotateCcw,
   Save,
   Search,
+  SlidersHorizontal,
   Trash2,
   Wine,
   X,
 } from 'lucide-react';
+import { DriveSyncView } from './DriveSyncView';
 import {
   compareNatural,
   formatCurrency,
@@ -36,11 +39,39 @@ import {
 } from '../lib/githubUpdates';
 import type {
   GithubUpdateCheckResult,
+  LocalDbfFileInfo,
   UpdateDownloadProgress,
 } from '../lib/localFolderSync';
-import type { EnrichedSkuItem, ProductRecord, UserPreferences } from '../types/inventory';
+import type {
+  EnrichedSkuItem,
+  InventorySnapshotMeta,
+  InvoiceFieldMapping,
+  PoHiFieldMapping,
+  ProductFieldMapping,
+  ProductRecord,
+  SettingsSubTab,
+  SyncLogEntry,
+  UserPreferences,
+} from '../types/inventory';
 
 interface SettingsViewProps {
+  activeSubTab: SettingsSubTab;
+  onChangeSubTab: (tab: SettingsSubTab) => void;
+  isDesktopApp: boolean;
+  canSyncLinkedFolder: boolean;
+  folderDbfFiles: LocalDbfFileInfo[];
+  snapshot: InventorySnapshotMeta | null;
+  syncLogs: SyncLogEntry[];
+  isSyncing: boolean;
+  syncProgressMsg: string | null;
+  onChooseLocalFolder: () => Promise<void>;
+  onSyncNow: () => Promise<void>;
+  onUploadLocalDbfs: (files: FileList) => Promise<void>;
+  onRemapColumns: (
+    productMapping: ProductFieldMapping,
+    invoiceMapping: InvoiceFieldMapping,
+    poHiMapping: PoHiFieldMapping
+  ) => Promise<void>;
   preferences: UserPreferences;
   items: EnrichedSkuItem[];
   allProducts: ProductRecord[];
@@ -52,10 +83,31 @@ interface SettingsViewProps {
   onUnarchiveAllProducts: () => Promise<void> | void;
   onRestoreDeletedSku: (sku: string) => Promise<void> | void;
   onRestoreAllDeletedSkus: () => Promise<void> | void;
-  onSaveWorkspaceSettings: (updates: Partial<UserPreferences>) => Promise<void> | void;
+  onSaveWorkspaceSettings: (updates: Partial<UserPreferences>) => Promise<void>;
 }
 
+const SETTINGS_TABS: { id: SettingsSubTab; label: string; icon: typeof FolderSync }[] = [
+  { id: 'local-sync', label: 'Local Sync', icon: FolderSync },
+  { id: 'liquor-types', label: 'Liquor Types', icon: Wine },
+  { id: 'defaults', label: 'Inventory & Defaults', icon: SlidersHorizontal },
+  { id: 'archived', label: 'Archived & Deleted', icon: Archive },
+  { id: 'updates', label: 'App Updates', icon: Download },
+];
+
 export function SettingsView({
+  activeSubTab,
+  onChangeSubTab,
+  isDesktopApp,
+  canSyncLinkedFolder,
+  folderDbfFiles,
+  snapshot,
+  syncLogs,
+  isSyncing,
+  syncProgressMsg,
+  onChooseLocalFolder,
+  onSyncNow,
+  onUploadLocalDbfs,
+  onRemapColumns,
   preferences,
   items,
   allProducts,
@@ -340,10 +392,78 @@ export function SettingsView({
     }
   };
 
+  const hiddenItemCount = preferences.archivedSkus.length + preferences.deletedSkus.length;
+
   return (
-    <div className="space-y-6 max-w-5xl">
-      {/* Section 1: Liquor Types Manager */}
-      <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
+    <div className="space-y-6 max-w-6xl">
+      {/* Settings Sub-Navigation Tabs */}
+      <div className="bg-white border border-slate-200 rounded-lg px-2 sm:px-3">
+        <nav
+          aria-label="Settings sections"
+          className="flex items-center gap-1 overflow-x-auto -mb-px"
+        >
+          {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
+            const active = activeSubTab === id;
+            const countSuffix =
+              id === 'archived' && hiddenItemCount > 0
+                ? hiddenItemCount
+                : id === 'liquor-types'
+                  ? preferences.liquorTypes.length
+                  : null;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onChangeSubTab(id)}
+                className={`inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'border-blue-700 text-blue-800 font-semibold'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+                }`}
+              >
+                <Icon
+                  className={`w-4 h-4 shrink-0 ${active ? 'text-blue-700' : 'text-slate-400'}`}
+                />
+                <span>{label}</span>
+                {countSuffix !== null && (
+                  <span
+                    className={`text-[11px] font-mono tabular-nums ${
+                      active ? 'text-blue-700' : 'text-slate-400'
+                    }`}
+                  >
+                    {countSuffix}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Tab 1: Local Sync */}
+      {activeSubTab === 'local-sync' && (
+        <DriveSyncView
+          isDesktopApp={isDesktopApp}
+          canSyncLinkedFolder={canSyncLinkedFolder}
+          folderDbfFiles={folderDbfFiles}
+          preferences={preferences}
+          snapshot={snapshot}
+          syncLogs={syncLogs}
+          isSyncing={isSyncing}
+          syncProgressMsg={syncProgressMsg}
+          onChooseLocalFolder={onChooseLocalFolder}
+          onSyncNow={onSyncNow}
+          onUploadLocalDbfs={onUploadLocalDbfs}
+          onSaveSettings={onSaveWorkspaceSettings}
+          onRemapColumns={onRemapColumns}
+        />
+      )}
+
+      {/* Tab 2: Liquor Types Manager */}
+      {activeSubTab === 'liquor-types' && (
+        <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
         <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <div className="p-2 rounded-lg bg-blue-50 text-blue-700 border border-blue-100 shrink-0 mt-0.5">
@@ -595,10 +715,12 @@ export function SettingsView({
             })}
           </div>
         )}
-      </section>
+        </section>
+      )}
 
-      {/* Section 2: General Inventory & Sync Defaults */}
-      <section className="bg-white border border-slate-200 rounded-lg shadow-xs p-5 space-y-4">
+      {/* Tab 3: General Inventory & Sync Defaults */}
+      {activeSubTab === 'defaults' && (
+        <section className="bg-white border border-slate-200 rounded-lg shadow-xs p-5 space-y-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">Inventory &amp; Sync Defaults</h2>
           <p className="text-xs text-slate-500 mt-0.5">
@@ -696,10 +818,12 @@ export function SettingsView({
             </button>
           </div>
         </form>
-      </section>
+        </section>
+      )}
 
-      {/* Section 3: App Updates (GitHub Releases) */}
-      <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
+      {/* Tab 5: App Updates (GitHub Releases) */}
+      {activeSubTab === 'updates' && (
+        <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
         <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">App Updates (GitHub)</h2>
@@ -878,10 +1002,13 @@ export function SettingsView({
             </div>
           )}
         </div>
-      </section>
+        </section>
+      )}
 
-      {/* Section 4: Archived Products */}
-      <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
+      {/* Tab 4: Archived & Deleted Products */}
+      {activeSubTab === 'archived' && (
+        <div className="space-y-6">
+          <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
         <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <div className="p-2 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 shrink-0 mt-0.5">
@@ -1032,6 +1159,8 @@ export function SettingsView({
             })}
           </div>
         </section>
+      )}
+        </div>
       )}
     </div>
   );

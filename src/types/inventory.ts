@@ -1,4 +1,5 @@
-export type ActiveTab = 'stock' | 'ordering' | 'sales' | 'abc' | 'transfers' | 'sync' | 'settings';
+export type ActiveTab = 'stock' | 'ordering' | 'sales' | 'abc' | 'transfers' | 'settings';
+export type SettingsSubTab = 'local-sync' | 'liquor-types' | 'defaults' | 'archived' | 'updates';
 
 export type SyncTrigger = 'drive_manual' | 'drive_auto' | 'local_upload';
 export type SyncStatus = 'success' | 'partial' | 'error';

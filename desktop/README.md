@@ -2,11 +2,10 @@
 
 The Windows desktop app is powered by **Tauri v2 (Rust)** and Windows' built-in **Microsoft Edge WebView2**, producing a compact standalone `.exe` NSIS installer (~5–10 MB) with Desktop and Start Menu shortcuts and fast native Rust file/network operations.
 
-## Option 1: Build automatically with GitHub Actions (Recommended — No Windows setup needed)
-1. Push/sync this project to GitHub.
-2. Open the **Actions** tab in your GitHub repository.
-3. Select **Build Windows Installer** and click **Run workflow** (or push a `v*` tag like `v1.0.1`).
-4. When it finishes, download the `.exe` installer from the run's **Artifacts** or from **Releases** (which also powers the in-app **Check GitHub for Updates** button in Settings).
+## Option 1: Automatic builds with GitHub Actions (Recommended — No Windows setup needed)
+1. Push/sync this project to GitHub (`main` or `master`, or push a `v*` tag like `v1.0.1`).
+2. **Build Windows Installer** runs automatically, auto-numbers the version from the build number (or uses your tag), and publishes a new GitHub Release with the `.exe` installer attached.
+3. Download the `.exe` from **Releases** (or click **Check GitHub for Updates** inside the Windows app under **Settings → App Updates**). You can also trigger a manual build anytime under the **Actions** tab.
 
 ## Option 2: Build locally on Windows
 1. Install **Node.js 22+** and **Rust** (`https://rustup.rs`, with Visual Studio C++ Build Tools).
