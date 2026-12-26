@@ -39,7 +39,11 @@ import {
   resolveVendorType,
 } from '../lib/analytics';
 import { exportStockCsv, exportStockPdf } from '../lib/exporters';
-import { compressProductPhotoFile } from '../lib/localStore';
+import { compressProductPhotoBlob, compressProductPhotoFile } from '../lib/localStore';
+import {
+  ProductImagePickerModal,
+  type ProductImageTarget,
+} from './ProductImagePickerModal';
 import {
   VENDOR_TYPE_META,
   type AbcTier,
@@ -283,6 +287,10 @@ export function StockLevelsView({
   const [photoProcessing, setPhotoProcessing] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const [imagePickerState, setImagePickerState] = useState<{
+    mode: 'single' | 'batch';
+    items: ProductImageTarget[];
+  } | null>(null);
   const [newAltSkuInput, setNewAltSkuInput] = useState('');
   const [linkSearch, setLinkSearch] = useState('');
   const [mergeTargetSearch, setMergeTargetSearch] = useState('');
@@ -308,6 +316,9 @@ export function StockLevelsView({
     document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (imagePickerState) {
+          return;
+        }
         if (confirmDeleteOpen) {
           setConfirmDeleteOpen(false);
         } else {
@@ -322,7 +333,40 @@ export function StockLevelsView({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [editingSkuKey, confirmDeleteOpen]);
+  }, [editingSkuKey, confirmDeleteOpen, imagePickerState]);
+
+  // Allow pasting a copied image directly while editing a product
+  useEffect(() => {
+    if (!editingSkuKey || imagePickerState) return;
+    const handleEditPaste = (e: ClipboardEvent) => {
+      const data = e.clipboardData;
+      if (!data) return;
+      for (const clipItem of Array.from(data.items)) {
+        if (clipItem.kind === 'file' && clipItem.type.startsWith('image/')) {
+          const file = clipItem.getAsFile();
+          if (!file) continue;
+          e.preventDefault();
+          setPhotoError(null);
+          setPhotoProcessing(true);
+          void compressProductPhotoBlob(file)
+            .then((compressed) => {
+              setEditForm((prev) =>
+                prev ? { ...prev, photoDataUrl: compressed, photoDirty: true } : prev
+              );
+            })
+            .catch((err) => {
+              setPhotoError(err instanceof Error ? err.message : 'Unable to process pasted image.');
+            })
+            .finally(() => {
+              setPhotoProcessing(false);
+            });
+          return;
+        }
+      }
+    };
+    window.addEventListener('paste', handleEditPaste);
+    return () => window.removeEventListener('paste', handleEditPaste);
+  }, [editingSkuKey, imagePickerState]);
 
   const stockReportData = useMemo(() => {
     const lowItems = items
@@ -931,6 +975,59 @@ export function StockLevelsView({
     }
   };
 
+  const openSingleImagePicker = () => {
+    if (!editingSku || !editForm) return;
+    const liveLiquorType =
+      editForm.liquorPreset === '__custom__'
+        ? editForm.customLiquorType.trim()
+        : editForm.liquorPreset.trim();
+    const liveCategory =
+      editForm.categoryPreset === '__custom__'
+        ? editForm.customCategory.trim()
+        : editForm.categoryPreset.trim();
+
+    setImagePickerState({
+      mode: 'single',
+      items: [
+        {
+          sku: editingSku.sku,
+          name: editForm.name.trim() || editingSku.name,
+          liquorType: liveLiquorType || undefined,
+          category: liveCategory || undefined,
+          currentPhotoDataUrl: editForm.photoDataUrl,
+        },
+      ],
+    });
+  };
+
+  const missingPhotoQueueItems = useMemo(() => {
+    const hasAnyPhoto = (item: EnrichedSkuItem): boolean => {
+      if (productPhotos[normalizeSkuKey(item.sku)]) return true;
+      if (item.linkedItems) {
+        for (const ref of item.linkedItems) {
+          if (productPhotos[normalizeSkuKey(ref.sku)]) return true;
+        }
+      }
+      return false;
+    };
+    const fromFiltered = filtered.filter((item) => !hasAnyPhoto(item));
+    return fromFiltered.length > 0 ? fromFiltered : items.filter((item) => !hasAnyPhoto(item));
+  }, [filtered, items, productPhotos]);
+
+  const openBatchMissingPhotoPicker = () => {
+    if (missingPhotoQueueItems.length === 0) return;
+    setImagePickerState({
+      mode: 'batch',
+      items: missingPhotoQueueItems.map((item) => ({
+        sku: item.sku,
+        name: item.name,
+        liquorType: item.liquorType || undefined,
+        category: item.category || undefined,
+        currentPhotoDataUrl: null,
+      })),
+    });
+  };
+
   const handleConfirmDelete = async () => {
     if (!editingSku) return;
     const fallbackNext = editNavInfo.nextItem ?? editNavInfo.prevItem;
@@ -1514,6 +1611,20 @@ export function StockLevelsView({
                 ({missingFieldCounts.noLiquor.toLocaleString()})
               </span>
             </button>
+
+            {missingPhotoQueueItems.length > 0 && (
+              <button
+                type="button"
+                onClick={openBatchMissingPhotoPicker}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <span>Find Missing Photos</span>
+                <span className="font-mono tabular-nums text-[11px] opacity-85">
+                  ({missingPhotoQueueItems.length.toLocaleString()})
+                </span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -2255,6 +2366,15 @@ export function StockLevelsView({
                               <button
                                 type="button"
                                 disabled={photoProcessing}
+                                onClick={openSingleImagePicker}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                              >
+                                <Search className="w-3.5 h-3.5" />
+                                Find Photo
+                              </button>
+                              <button
+                                type="button"
+                                disabled={photoProcessing}
                                 onClick={() => photoInputRef.current?.click()}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:border-blue-600 hover:text-blue-700 rounded-md transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
                               >
@@ -2262,7 +2382,7 @@ export function StockLevelsView({
                                 {photoProcessing
                                   ? 'Processing...'
                                   : editForm.photoDataUrl
-                                    ? 'Change Photo'
+                                    ? 'Upload New'
                                     : 'Upload Photo'}
                               </button>
                               {editForm.photoDataUrl && (
@@ -2285,8 +2405,8 @@ export function StockLevelsView({
                               )}
                             </div>
                             <p className="text-[11px] text-slate-500 leading-snug">
-                              Shows as a small image on the product card. Saved locally on this
-                              device.
+                              Search web photos, upload a file, or press Ctrl+V to paste an image.
+                              Saved locally on this device.
                             </p>
                             {photoError && (
                               <p className="text-[11px] font-medium text-red-700">{photoError}</p>
@@ -3351,6 +3471,30 @@ export function StockLevelsView({
           </div>
         );
       })()}
+
+      {imagePickerState && (
+        <ProductImagePickerModal
+          mode={imagePickerState.mode}
+          items={imagePickerState.items}
+          onClose={() => setImagePickerState(null)}
+          onSelectPhoto={async (sku, dataUrl) => {
+            if (imagePickerState.mode === 'single') {
+              setPhotoError(null);
+              setEditForm((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      photoDataUrl: dataUrl,
+                      photoDirty: true,
+                    }
+                  : prev
+              );
+            } else {
+              await onSaveProductPhoto(sku, dataUrl);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

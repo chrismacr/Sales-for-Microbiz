@@ -589,15 +589,18 @@ export async function deleteLocalProductPhoto(uid: string, sku: string): Promise
   }
 }
 
-export async function compressProductPhotoFile(file: File, maxDimension = 320): Promise<string> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Please select an image file (JPG, PNG, or WebP).');
+export async function compressProductPhotoBlob(blob: Blob, maxDimension = 320): Promise<string> {
+  if (blob.type && !blob.type.startsWith('image/')) {
+    throw new Error('Please choose a valid image (JPG, PNG, or WebP).');
   }
-  if (file.size > 15 * 1024 * 1024) {
+  if (blob.size === 0) {
+    throw new Error('Selected image file is empty.');
+  }
+  if (blob.size > 15 * 1024 * 1024) {
     throw new Error('Image is too large. Please choose a photo under 15 MB.');
   }
 
-  const objectUrl = URL.createObjectURL(file);
+  const objectUrl = URL.createObjectURL(blob);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
@@ -648,3 +651,11 @@ export async function compressProductPhotoFile(file: File, maxDimension = 320): 
     URL.revokeObjectURL(objectUrl);
   }
 }
+
+export async function compressProductPhotoFile(file: File, maxDimension = 320): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please select an image file (JPG, PNG, or WebP).');
+  }
+  return compressProductPhotoBlob(file, maxDimension);
+}
+

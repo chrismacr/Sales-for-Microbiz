@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog, ipcMain, shell, Menu } = require('electron')
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const { searchProductImages, fetchImageSafely } = require('./imageSearchService.cjs');
 
 const APP_DIST_DIR = path.join(__dirname, 'app-dist');
 const PREFERRED_PORT = 41731;
@@ -134,12 +135,63 @@ function registerDesktopIpc() {
 function startStaticServer() {
   const distRoot = path.resolve(APP_DIST_DIR);
 
-  const requestHandler = (req, res) => {
+  const requestHandler = async (req, res) => {
     try {
       const requestUrl = new URL(req.url || '/', 'http://localhost');
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Method Not Allowed');
+        return;
+      }
+
+      if (requestUrl.pathname === '/api/image-search' && req.method === 'GET') {
+        const q = (requestUrl.searchParams.get('q') || '').trim();
+        if (!q) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'Search query is required.' }));
+          return;
+        }
+        try {
+          const payload = await searchProductImages(q);
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'private, max-age=300',
+          });
+          res.end(JSON.stringify(payload));
+        } catch (err) {
+          res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              error: err && err.message ? err.message : 'Unable to search for product images.',
+            })
+          );
+        }
+        return;
+      }
+
+      if (requestUrl.pathname === '/api/image-proxy' && req.method === 'GET') {
+        const rawUrl = (requestUrl.searchParams.get('url') || '').trim();
+        if (!rawUrl) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'Image URL is required.' }));
+          return;
+        }
+        try {
+          const { buffer, contentType } = await fetchImageSafely(rawUrl);
+          res.writeHead(200, {
+            'Content-Type': contentType,
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'private, max-age=3600',
+          });
+          res.end(buffer);
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              error: err && err.message ? err.message : 'Unable to download the selected image.',
+            })
+          );
+        }
         return;
       }
 
@@ -175,7 +227,9 @@ function startStaticServer() {
       }
       fs.createReadStream(filePath).pipe(res);
     } catch {
-      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      }
       res.end('Internal Server Error');
     }
   };
