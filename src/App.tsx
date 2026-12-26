@@ -841,6 +841,7 @@ function WorkspaceApp() {
       await persistPreferences({
         ...activePrefs,
         deletedSkus: nextDeleted,
+        archivedSkus: activePrefs.archivedSkus.filter((k) => normalizeSkuKey(k) !== skuKey),
         productOverrides: nextOverrides,
         skuLinks: nextLinks,
       });
@@ -882,6 +883,7 @@ function WorkspaceApp() {
       await persistPreferences({
         ...activePrefs,
         deletedSkus: nextDeleted,
+        archivedSkus: activePrefs.archivedSkus.filter((k) => !targetSet.has(normalizeSkuKey(k))),
         productOverrides: nextOverrides,
         skuLinks: nextLinks,
       });
@@ -894,6 +896,75 @@ function WorkspaceApp() {
     },
     [activePrefs, persistPreferences, showToast]
   );
+
+  const handleArchiveProduct = useCallback(
+    async (sku: string) => {
+      const skuKey = normalizeSkuKey(sku);
+      if (!skuKey) return;
+      if (activePrefs.archivedSkus.some((k) => normalizeSkuKey(k) === skuKey)) return;
+
+      await persistPreferences({
+        ...activePrefs,
+        archivedSkus: [...activePrefs.archivedSkus, skuKey],
+      });
+      showToast(`Archived SKU ${sku} — sales history kept. Unarchive anytime in Settings.`);
+    },
+    [activePrefs, persistPreferences, showToast]
+  );
+
+  const handleArchiveProducts = useCallback(
+    async (skus: string[]) => {
+      const targetKeys = Array.from(
+        new Set(skus.map((s) => normalizeSkuKey(s)).filter(Boolean))
+      );
+      if (targetKeys.length === 0) return;
+
+      const existingSet = new Set(activePrefs.archivedSkus.map((k) => normalizeSkuKey(k)));
+      const nextArchived = [...activePrefs.archivedSkus];
+      let added = 0;
+      for (const k of targetKeys) {
+        if (!existingSet.has(k)) {
+          existingSet.add(k);
+          nextArchived.push(k);
+          added++;
+        }
+      }
+      if (added === 0) return;
+
+      await persistPreferences({
+        ...activePrefs,
+        archivedSkus: nextArchived,
+      });
+      showToast(
+        added === 1
+          ? `Archived SKU ${skus[0]} — sales history kept. Unarchive anytime in Settings.`
+          : `Archived ${added} products — sales history kept. Unarchive anytime in Settings.`
+      );
+    },
+    [activePrefs, persistPreferences, showToast]
+  );
+
+  const handleUnarchiveProduct = useCallback(
+    async (sku: string) => {
+      const skuKey = normalizeSkuKey(sku);
+      if (!skuKey) return;
+      await persistPreferences({
+        ...activePrefs,
+        archivedSkus: activePrefs.archivedSkus.filter((k) => normalizeSkuKey(k) !== skuKey),
+      });
+      showToast(`Unarchived SKU ${skuKey}.`);
+    },
+    [activePrefs, persistPreferences, showToast]
+  );
+
+  const handleUnarchiveAllProducts = useCallback(async () => {
+    if (activePrefs.archivedSkus.length === 0) return;
+    await persistPreferences({
+      ...activePrefs,
+      archivedSkus: [],
+    });
+    showToast('Unarchived all products.');
+  }, [activePrefs, persistPreferences, showToast]);
 
   const handleRestoreDeletedSku = useCallback(
     async (sku: string) => {
@@ -1242,6 +1313,7 @@ function WorkspaceApp() {
         periodDays: dateBounds.spanDays,
         skuLinks: activePrefs.skuLinks,
         deletedSkus: activePrefs.deletedSkus,
+        archivedSkus: activePrefs.archivedSkus,
       }),
     [
       effectiveProducts,
@@ -1251,6 +1323,11 @@ function WorkspaceApp() {
       activePrefs,
       dateBounds.spanDays,
     ]
+  );
+
+  const activeStockItems = useMemo(
+    () => enrichedItems.filter((item) => !item.archived),
+    [enrichedItems]
   );
 
   const shiftFilteredSales = useMemo(() => {
@@ -1273,6 +1350,7 @@ function WorkspaceApp() {
       periodDays: dateBounds.spanDays,
       skuLinks: activePrefs.skuLinks,
       deletedSkus: activePrefs.deletedSkus,
+      archivedSkus: activePrefs.archivedSkus,
     });
   }, [
     salesShiftFilter,
@@ -1410,7 +1488,8 @@ function WorkspaceApp() {
         <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto">
           {activeTab === 'stock' && (
             <StockLevelsView
-              items={enrichedItems}
+              items={activeStockItems}
+              archivedCount={activePrefs.archivedSkus.length}
               allProducts={effectiveProducts}
               syncedProducts={products}
               movements={filteredMovements}
@@ -1423,6 +1502,8 @@ function WorkspaceApp() {
               onSaveProductOverride={handleSaveProductOverride}
               onSaveProductPhoto={handleSaveProductPhoto}
               onResetProductOverride={handleResetProductOverride}
+              onArchiveProduct={handleArchiveProduct}
+              onArchiveProducts={handleArchiveProducts}
               onDeleteProduct={handleDeleteProduct}
               onDeleteProducts={handleDeleteProducts}
               onLinkSku={handleLinkSku}
@@ -1430,6 +1511,7 @@ function WorkspaceApp() {
               onChangeVendorType={handleChangeVendorType}
               onChangeVendorName={handleChangeVendorName}
               onGoToSync={() => setActiveTab('sync')}
+              onGoToSettings={() => setActiveTab('settings')}
               isLoading={isLoadingData}
             />
           )}
@@ -1522,6 +1604,8 @@ function WorkspaceApp() {
               onRenameLiquorType={handleRenameLiquorType}
               onDeleteLiquorType={handleDeleteLiquorType}
               onRestoreDefaultLiquorTypes={handleRestoreDefaultLiquorTypes}
+              onUnarchiveProduct={handleUnarchiveProduct}
+              onUnarchiveAllProducts={handleUnarchiveAllProducts}
               onRestoreDeletedSku={handleRestoreDeletedSku}
               onRestoreAllDeletedSkus={handleRestoreAllDeletedSkus}
               onSaveWorkspaceSettings={handleSaveSettings}

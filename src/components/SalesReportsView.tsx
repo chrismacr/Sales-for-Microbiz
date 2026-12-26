@@ -22,12 +22,14 @@ import {
   buildSkuTransactionCounts,
   buildSlowMoverItems,
   buildVendorSalesBreakdown,
+  compareAscii,
   compareNatural,
   formatCompactCurrency,
   formatCurrency,
   formatNumber,
   getSaleShift,
   type DayNightGroupBy,
+  type DayNightSalesSummary,
 } from '../lib/analytics';
 import {
   exportClerkInvoicesCsv,
@@ -187,8 +189,41 @@ export function SalesReportsView({
 
   const PAGE_SIZE = 60;
 
-  // --- Overview derivations ---
+  const EMPTY_DAY_NIGHT_SUMMARY: DayNightSalesSummary = useMemo(
+    () => ({
+      day: {
+        revenue: 0,
+        cogs: 0,
+        grossProfit: 0,
+        marginPct: 0,
+        units: 0,
+        invoiceCount: 0,
+        avgBasket: 0,
+        revenueSharePct: 0,
+      },
+      night: {
+        revenue: 0,
+        cogs: 0,
+        grossProfit: 0,
+        marginPct: 0,
+        units: 0,
+        invoiceCount: 0,
+        avgBasket: 0,
+        revenueSharePct: 0,
+      },
+      totalRevenue: 0,
+      totalUnits: 0,
+      totalInvoices: 0,
+      hasCustNumData: false,
+    }),
+    []
+  );
+
+  // --- Overview derivations (only computed while Overview tab is active) ---
   const totals = useMemo(() => {
+    if (activeReport !== 'overview') {
+      return { revenue: 0, cogs: 0, grossProfit: 0, marginPct: 0, units: 0, invoiceCount: 0 };
+    }
     let revenue = 0;
     let cogs = 0;
     let units = 0;
@@ -202,27 +237,27 @@ export function SalesReportsView({
     const grossProfit = revenue - cogs;
     const marginPct = revenue > 0 ? (grossProfit / revenue) * 100 : 0;
     return { revenue, cogs, grossProfit, marginPct, units, invoiceCount: invoices.size };
-  }, [filteredSales]);
+  }, [activeReport, filteredSales]);
 
   const timeSeries = useMemo(
-    () => buildSalesTimeSeries(filteredSales, granularity),
-    [filteredSales, granularity]
+    () => (activeReport === 'overview' ? buildSalesTimeSeries(filteredSales, granularity) : []),
+    [activeReport, filteredSales, granularity]
   );
 
   const topSkus = useMemo(() => {
+    if (activeReport !== 'overview') return [];
     const q = search.trim().toLowerCase();
-    const list = enrichedItems
-      .filter((i) => i.salesRevenue !== 0 || i.salesUnits !== 0)
-      .filter((i) => {
-        if (!q) return true;
-        return `${i.sku} ${i.name} ${i.category} ${i.liquorType}`.toLowerCase().includes(q);
-      });
+    const list = enrichedItems.filter((i) => {
+      if (i.salesRevenue === 0 && i.salesUnits === 0) return false;
+      if (!q) return true;
+      return `${i.sku} ${i.name} ${i.category} ${i.liquorType}`.toLowerCase().includes(q);
+    });
 
     const dir = skuSortDir === 'asc' ? 1 : -1;
     const getMargin = (i: EnrichedSkuItem) =>
       i.salesRevenue > 0 ? (i.grossProfit / i.salesRevenue) * 100 : 0;
 
-    return [...list].sort((a, b) => {
+    return list.sort((a, b) => {
       let cmp = 0;
       switch (skuSortBy) {
         case 'sku':
@@ -241,7 +276,7 @@ export function SalesReportsView({
           );
           break;
         case 'abcTier':
-          cmp = String(a.abcTier).localeCompare(String(b.abcTier));
+          cmp = compareAscii(String(a.abcTier), String(b.abcTier));
           break;
         case 'marginPct':
           cmp = getMargin(a) - getMargin(b);
@@ -256,41 +291,44 @@ export function SalesReportsView({
         compareNatural(String(a.sku ?? ''), String(b.sku ?? ''));
       return tie * dir;
     });
-  }, [enrichedItems, search, skuSortBy, skuSortDir]);
+  }, [activeReport, enrichedItems, search, skuSortBy, skuSortDir]);
 
+  // Only filter and sort full invoice lines when the user actually opens the Invoice Lines table
   const filteredInvoices = useMemo(() => {
+    if (activeReport !== 'overview' || tableTab !== 'invoices') return [];
     const q = search.trim().toLowerCase();
-    const list = filteredSales.filter((s) => {
-      if (!q) return true;
-      const shiftWord = getSaleShift(s) === 'day' ? 'day daytime' : 'night nighttime';
-      return `${s.invoiceNo} ${s.sku} ${s.name} ${s.clerk} ${s.date} ${s.custNum ?? ''} ${shiftWord}`
-        .toLowerCase()
-        .includes(q);
-    });
+    const list = q
+      ? filteredSales.filter((s) => {
+          const shiftWord = getSaleShift(s) === 'day' ? 'day daytime' : 'night nighttime';
+          return `${s.invoiceNo} ${s.sku} ${s.name} ${s.clerk} ${s.date} ${s.custNum ?? ''} ${shiftWord}`
+            .toLowerCase()
+            .includes(q);
+        })
+      : filteredSales.slice();
 
     const dir = invSortDir === 'asc' ? 1 : -1;
-    return [...list].sort((a, b) => {
+    return list.sort((a, b) => {
       let cmp = 0;
       switch (invSortBy) {
         case 'date':
-          cmp = String(a.date ?? '').localeCompare(String(b.date ?? ''));
+          cmp = compareAscii(a.date || '', b.date || '');
           break;
         case 'invoiceNo':
-          cmp = compareNatural(String(a.invoiceNo ?? ''), String(b.invoiceNo ?? ''));
+          cmp = compareNatural(a.invoiceNo || '', b.invoiceNo || '');
           break;
         case 'shift':
           cmp =
-            getSaleShift(a).localeCompare(getSaleShift(b)) ||
-            compareNatural(String(a.custNum ?? ''), String(b.custNum ?? ''));
+            compareAscii(getSaleShift(a), getSaleShift(b)) ||
+            compareNatural(a.custNum || '', b.custNum || '');
           break;
         case 'sku':
-          cmp = compareNatural(String(a.sku ?? ''), String(b.sku ?? ''));
+          cmp = compareNatural(a.sku || '', b.sku || '');
           break;
         case 'name':
-          cmp = compareNatural(String(a.name ?? ''), String(b.name ?? ''));
+          cmp = compareNatural(a.name || '', b.name || '');
           break;
         case 'clerk':
-          cmp = compareNatural(String(a.clerk ?? ''), String(b.clerk ?? ''));
+          cmp = compareNatural(a.clerk || '', b.clerk || '');
           break;
         case 'unitPrice': {
           const priceA = a.unitPrice > 0 ? a.unitPrice : Number(a.nightPrice) || 0;
@@ -304,35 +342,39 @@ export function SalesReportsView({
       }
       if (cmp !== 0) return cmp * dir;
       const tie =
-        String(a.date ?? '').localeCompare(String(b.date ?? '')) ||
-        compareNatural(String(a.invoiceNo ?? ''), String(b.invoiceNo ?? '')) ||
-        compareNatural(String(a.sku ?? ''), String(b.sku ?? ''));
+        compareAscii(a.date || '', b.date || '') ||
+        compareNatural(a.invoiceNo || '', b.invoiceNo || '') ||
+        compareNatural(a.sku || '', b.sku || '');
       return tie * dir;
     });
-  }, [filteredSales, search, invSortBy, invSortDir]);
+  }, [activeReport, tableTab, filteredSales, search, invSortBy, invSortDir]);
 
-  // --- Day vs Night derivations (always uses full date-bounded sales across both shifts) ---
+  // --- Day vs Night derivations (only computed while Day vs Night tab is active) ---
   const dayNightSummary = useMemo(
-    () => buildDayNightSalesSummary(allPeriodSales),
-    [allPeriodSales]
+    () => (activeReport === 'dayNight' ? buildDayNightSalesSummary(allPeriodSales) : EMPTY_DAY_NIGHT_SUMMARY),
+    [activeReport, allPeriodSales, EMPTY_DAY_NIGHT_SUMMARY]
   );
 
   const dayNightTrend = useMemo(
-    () => buildDayNightTrend(allPeriodSales, dayNightGranularity),
-    [allPeriodSales, dayNightGranularity]
+    () => (activeReport === 'dayNight' ? buildDayNightTrend(allPeriodSales, dayNightGranularity) : []),
+    [activeReport, allPeriodSales, dayNightGranularity]
   );
 
   const dayNightDow = useMemo(
-    () => buildDayNightDow(allPeriodSales),
-    [allPeriodSales]
+    () => (activeReport === 'dayNight' ? buildDayNightDow(allPeriodSales) : []),
+    [activeReport, allPeriodSales]
   );
 
   const rawDayNightRows = useMemo(
-    () => buildDayNightBreakdown(allPeriodSales, allPeriodEnrichedItems, dayNightGroupBy),
-    [allPeriodSales, allPeriodEnrichedItems, dayNightGroupBy]
+    () =>
+      activeReport === 'dayNight'
+        ? buildDayNightBreakdown(allPeriodSales, allPeriodEnrichedItems, dayNightGroupBy)
+        : [],
+    [activeReport, allPeriodSales, allPeriodEnrichedItems, dayNightGroupBy]
   );
 
   const dayNightRows = useMemo(() => {
+    if (activeReport !== 'dayNight') return [];
     const q = dayNightSearch.trim().toLowerCase();
     const filtered = q
       ? rawDayNightRows.filter((r) =>
@@ -351,15 +393,16 @@ export function SalesReportsView({
       if (cmp !== 0) return cmp * dir;
       return compareNatural(String(a.label ?? ''), String(b.label ?? '')) * dir;
     });
-  }, [rawDayNightRows, dayNightSearch, dayNightSortBy, dayNightSortDir]);
+  }, [activeReport, rawDayNightRows, dayNightSearch, dayNightSortBy, dayNightSortDir]);
 
-  // --- By Category derivations ---
+  // --- By Category & Liquor derivations (only computed while Category & Liquor tab is active) ---
   const rawCategoryRows = useMemo(
-    () => buildSalesGroupBreakdown(enrichedItems, 'category'),
-    [enrichedItems]
+    () => (activeReport === 'categoryLiquor' ? buildSalesGroupBreakdown(enrichedItems, 'category') : []),
+    [activeReport, enrichedItems]
   );
 
   const categoryRows = useMemo(() => {
+    if (activeReport !== 'categoryLiquor' || categoryGroupMode !== 'category') return [];
     const q = categorySearch.trim().toLowerCase();
     const filtered = q
       ? rawCategoryRows.filter((r) => r.label.toLowerCase().includes(q))
@@ -374,15 +417,15 @@ export function SalesReportsView({
       if (cmp !== 0) return cmp * dir;
       return compareNatural(String(a.label ?? ''), String(b.label ?? '')) * dir;
     });
-  }, [rawCategoryRows, categorySearch, categorySortBy, categorySortDir]);
+  }, [activeReport, categoryGroupMode, rawCategoryRows, categorySearch, categorySortBy, categorySortDir]);
 
-  // --- By Liquor Type derivations ---
   const rawLiquorRows = useMemo(
-    () => buildSalesGroupBreakdown(enrichedItems, 'liquorType'),
-    [enrichedItems]
+    () => (activeReport === 'categoryLiquor' ? buildSalesGroupBreakdown(enrichedItems, 'liquorType') : []),
+    [activeReport, enrichedItems]
   );
 
   const liquorRows = useMemo(() => {
+    if (activeReport !== 'categoryLiquor' || categoryGroupMode !== 'liquorType') return [];
     const q = liquorSearch.trim().toLowerCase();
     const filtered = q
       ? rawLiquorRows.filter((r) => r.label.toLowerCase().includes(q))
@@ -397,20 +440,27 @@ export function SalesReportsView({
       if (cmp !== 0) return cmp * dir;
       return compareNatural(String(a.label ?? ''), String(b.label ?? '')) * dir;
     });
-  }, [rawLiquorRows, liquorSearch, liquorSortBy, liquorSortDir]);
+  }, [activeReport, categoryGroupMode, rawLiquorRows, liquorSearch, liquorSortBy, liquorSortDir]);
 
   const skuTransactionCounts = useMemo(
-    () => buildSkuTransactionCounts(filteredSales, enrichedItems),
-    [filteredSales, enrichedItems]
+    () =>
+      activeReport === 'categoryLiquor'
+        ? buildSkuTransactionCounts(filteredSales, enrichedItems)
+        : {},
+    [activeReport, filteredSales, enrichedItems]
   );
 
-  // --- By Vendor derivations ---
+  // --- By Vendor derivations (only computed while By Vendor tab is active) ---
   const rawVendorRows = useMemo(
-    () => buildVendorSalesBreakdown(enrichedItems, vendorNames, vendorTypes),
-    [enrichedItems, vendorNames, vendorTypes]
+    () =>
+      activeReport === 'vendor'
+        ? buildVendorSalesBreakdown(enrichedItems, vendorNames, vendorTypes)
+        : [],
+    [activeReport, enrichedItems, vendorNames, vendorTypes]
   );
 
   const vendorRows = useMemo(() => {
+    if (activeReport !== 'vendor') return [];
     const q = vendorSearch.trim().toLowerCase();
     const filtered = rawVendorRows.filter((r) => {
       if (vendorScope === 'suppliers' && r.vendorType !== 'supplier') return false;
@@ -434,15 +484,16 @@ export function SalesReportsView({
         compareNatural(String(a.vendorId ?? ''), String(b.vendorId ?? ''));
       return tie * dir;
     });
-  }, [rawVendorRows, vendorScope, vendorSearch, vendorSortBy, vendorSortDir]);
+  }, [activeReport, rawVendorRows, vendorScope, vendorSearch, vendorSortBy, vendorSortDir]);
 
-  // --- By Clerk derivations ---
+  // --- By Clerk derivations (only computed while By Clerk tab is active) ---
   const rawClerkRows = useMemo(
-    () => buildClerkSalesBreakdown(filteredSales),
-    [filteredSales]
+    () => (activeReport === 'clerk' ? buildClerkSalesBreakdown(filteredSales) : []),
+    [activeReport, filteredSales]
   );
 
   const clerkRows = useMemo(() => {
+    if (activeReport !== 'clerk') return [];
     const q = clerkSearch.trim().toLowerCase();
     const filtered = q
       ? rawClerkRows.filter((r) => r.clerk.toLowerCase().includes(q))
@@ -457,45 +508,58 @@ export function SalesReportsView({
       if (cmp !== 0) return cmp * dir;
       return compareNatural(String(a.clerk ?? ''), String(b.clerk ?? '')) * dir;
     });
-  }, [rawClerkRows, clerkSearch, clerkSortBy, clerkSortDir]);
+  }, [activeReport, rawClerkRows, clerkSearch, clerkSortBy, clerkSortDir]);
 
-  // --- Day-of-Week & Monthly derivations ---
-  const dayOfWeekRows = useMemo(() => buildDayOfWeekSales(filteredSales), [filteredSales]);
-  const monthlyRows = useMemo(() => buildMonthlySalesComparison(filteredSales), [filteredSales]);
+  // --- Day-of-Week & Monthly derivations (only computed while Day & Monthly tab is active) ---
+  const dayOfWeekRows = useMemo(
+    () => (activeReport === 'time' ? buildDayOfWeekSales(filteredSales) : []),
+    [activeReport, filteredSales]
+  );
+  const monthlyRows = useMemo(
+    () => (activeReport === 'time' ? buildMonthlySalesComparison(filteredSales) : []),
+    [activeReport, filteredSales]
+  );
 
-  // --- Slow Movers derivations ---
+  // --- Slow Movers derivations (only computed while Slow Movers tab is active) ---
   const totalPositiveStockValue = useMemo(
     () =>
-      enrichedItems.reduce(
-        (sum, item) => sum + (item.onHand > 0 ? Math.max(0, item.onHand * item.unitCost) : 0),
-        0
-      ),
-    [enrichedItems]
+      activeReport === 'slow'
+        ? enrichedItems.reduce(
+            (sum, item) => sum + (item.onHand > 0 ? Math.max(0, item.onHand * item.unitCost) : 0),
+            0
+          )
+        : 0,
+    [activeReport, enrichedItems]
   );
 
   const rawSlowRows = useMemo(
     () =>
-      buildSlowMoverItems({
-        items: enrichedItems,
-        maxUnitsSold: slowMaxUnits,
-        vendorNames,
-      }),
-    [enrichedItems, slowMaxUnits, vendorNames]
+      activeReport === 'slow'
+        ? buildSlowMoverItems({
+            items: enrichedItems,
+            maxUnitsSold: slowMaxUnits,
+            vendorNames,
+          })
+        : [],
+    [activeReport, enrichedItems, slowMaxUnits, vendorNames]
   );
 
   const slowCategoryOptions = useMemo(() => {
+    if (activeReport !== 'slow') return [];
     const set = new Set<string>();
     for (const r of rawSlowRows) set.add(r.item.category || 'Uncategorized');
     return Array.from(set).sort((a, b) => compareNatural(a, b));
-  }, [rawSlowRows]);
+  }, [activeReport, rawSlowRows]);
 
   const slowLiquorOptions = useMemo(() => {
+    if (activeReport !== 'slow') return [];
     const set = new Set<string>();
     for (const r of rawSlowRows) set.add(r.liquorTypeLabel);
     return Array.from(set).sort((a, b) => compareNatural(a, b));
-  }, [rawSlowRows]);
+  }, [activeReport, rawSlowRows]);
 
   const slowVendorOptions = useMemo(() => {
+    if (activeReport !== 'slow') return [];
     const map = new Map<string, { key: string; id: string; label: string }>();
     for (const r of rawSlowRows) {
       if (!map.has(r.vendorKey)) {
@@ -507,9 +571,10 @@ export function SalesReportsView({
     return Array.from(map.values())
       .sort((a, b) => compareNatural(a.id, b.id))
       .map(({ key, label }) => ({ key, label }));
-  }, [rawSlowRows]);
+  }, [activeReport, rawSlowRows]);
 
   const slowRows = useMemo(() => {
+    if (activeReport !== 'slow') return [];
     const q = slowSearch.trim().toLowerCase();
     const filtered = rawSlowRows.filter((r) => {
       if (slowCategoryFilter !== 'ALL' && (r.item.category || 'Uncategorized') !== slowCategoryFilter) {
@@ -563,6 +628,7 @@ export function SalesReportsView({
       return tie * dir;
     });
   }, [
+    activeReport,
     rawSlowRows,
     slowCategoryFilter,
     slowLiquorFilter,
@@ -1182,6 +1248,7 @@ export function SalesReportsView({
                           strokeWidth={2}
                           fill="#dbeafe"
                           fillOpacity={0.55}
+                          isAnimationActive={timeSeries.length <= 90}
                         />
                         <Area
                           type="monotone"
@@ -1190,6 +1257,7 @@ export function SalesReportsView({
                           strokeWidth={2}
                           fill="#dcfce7"
                           fillOpacity={0.45}
+                          isAnimationActive={timeSeries.length <= 90}
                         />
                       </AreaChart>
                     </ResponsiveContainer>
@@ -1227,7 +1295,12 @@ export function SalesReportsView({
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      Invoice Line Items ({filteredInvoices.length})
+                      Invoice Line Items (
+                      {(tableTab === 'invoices'
+                        ? filteredInvoices.length
+                        : filteredSales.length
+                      ).toLocaleString()}
+                      )
                     </button>
                   </div>
 

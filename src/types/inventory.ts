@@ -81,6 +81,7 @@ export interface ProductRecord {
   upc: string;
   alternateSkus?: string[];
   discontinued?: boolean;
+  archived?: boolean;
 }
 
 export interface ProductOverride {
@@ -198,6 +199,7 @@ export interface UserPreferences {
   skuLinks: Record<string, string>; // OLD_SKU_UPPER -> PRIMARY_SKU_UPPER
   liquorTypes: string[];
   deletedSkus: string[]; // Uppercase SKU keys deleted by the user
+  archivedSkus: string[]; // Uppercase SKU keys archived by the user (hidden from stock/ordering, kept in sales history)
 }
 
 export interface InventorySnapshotMeta {

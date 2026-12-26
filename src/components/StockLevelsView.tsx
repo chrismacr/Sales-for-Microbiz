@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowDownUp,
   Building2,
   Check,
@@ -11,6 +12,7 @@ import {
   FileText,
   FolderSync,
   Image as ImageIcon,
+  ImageOff,
   Link2,
   Pencil,
   Plus,
@@ -18,6 +20,7 @@ import {
   Save,
   Search,
   ShieldAlert,
+  Tag,
   Trash2,
   Truck,
   Unlink,
@@ -50,6 +53,7 @@ import {
 
 interface StockLevelsViewProps {
   items: EnrichedSkuItem[];
+  archivedCount: number;
   allProducts: ProductRecord[];
   syncedProducts: ProductRecord[];
   movements: MovementRecord[];
@@ -66,6 +70,8 @@ interface StockLevelsViewProps {
   ) => Promise<void> | void;
   onSaveProductPhoto: (sku: string, dataUrl: string | null) => Promise<void> | void;
   onResetProductOverride: (sku: string) => Promise<void> | void;
+  onArchiveProduct: (sku: string) => Promise<void> | void;
+  onArchiveProducts: (skus: string[]) => Promise<void> | void;
   onDeleteProduct: (sku: string) => Promise<void> | void;
   onDeleteProducts: (skus: string[]) => Promise<void> | void;
   onLinkSku: (oldSku: string, primarySku: string) => Promise<void> | void;
@@ -73,6 +79,7 @@ interface StockLevelsViewProps {
   onChangeVendorType: (vendorName: string, type: VendorType) => void;
   onChangeVendorName: (vendorIdOrKey: string, nextName: string) => void;
   onGoToSync: () => void;
+  onGoToSettings: () => void;
   isLoading: boolean;
 }
 
@@ -224,6 +231,7 @@ function createEditFormState(
 
 export function StockLevelsView({
   items,
+  archivedCount,
   allProducts,
   syncedProducts,
   movements,
@@ -236,6 +244,8 @@ export function StockLevelsView({
   onSaveProductOverride,
   onSaveProductPhoto,
   onResetProductOverride,
+  onArchiveProduct,
+  onArchiveProducts,
   onDeleteProduct,
   onDeleteProducts,
   onLinkSku,
@@ -243,12 +253,14 @@ export function StockLevelsView({
   onChangeVendorType,
   onChangeVendorName,
   onGoToSync,
+  onGoToSettings,
   isLoading,
 }: StockLevelsViewProps) {
   const [search, setSearch] = useState('');
   const [healthFilter, setHealthFilter] = useState<'all' | StockHealth | 'discontinued'>('all');
   const [abcFilter, setAbcFilter] = useState<'all' | AbcTier>('all');
   const [liquorFilter, setLiquorFilter] = useState<string>('all');
+  const [photoFilter, setPhotoFilter] = useState<'all' | 'no_photo' | 'has_photo'>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [vendorFilter, setVendorFilter] = useState<string>('all');
   const [sortField, setSortField] = useState<SortField>('inventoryValue');
@@ -432,6 +444,12 @@ export function StockLevelsView({
     exitSelectMode();
   };
 
+  const handleBulkArchive = async () => {
+    if (selectedItemsForBulk.length === 0) return;
+    await onArchiveProducts(selectedItemsForBulk.map((item) => item.sku));
+    exitSelectMode();
+  };
+
   const rawProductByKey = useMemo(() => {
     const map = new Map<string, ProductRecord>();
     for (const p of allProducts) {
@@ -532,6 +550,25 @@ export function StockLevelsView({
     return { totalValue, totalUnits, lowCount, outOrNegCount };
   }, [items]);
 
+  const missingFieldCounts = useMemo(() => {
+    let noPhoto = 0;
+    let noLiquor = 0;
+    for (const item of items) {
+      let hasPhoto = Boolean(productPhotos[normalizeSkuKey(item.sku)]);
+      if (!hasPhoto && item.linkedItems) {
+        for (const ref of item.linkedItems) {
+          if (productPhotos[normalizeSkuKey(ref.sku)]) {
+            hasPhoto = true;
+            break;
+          }
+        }
+      }
+      if (!hasPhoto) noPhoto++;
+      if (String(item.liquorType ?? '').trim() === '') noLiquor++;
+    }
+    return { noPhoto, noLiquor };
+  }, [items, productPhotos]);
+
   const { filtered, allTiedOnSortField } = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = items.filter((item) => {
@@ -548,6 +585,19 @@ export function StockLevelsView({
         if (String(item.liquorType ?? '').trim().toUpperCase() !== liquorFilter.toUpperCase()) {
           return false;
         }
+      }
+      if (photoFilter !== 'all') {
+        let hasPhoto = Boolean(productPhotos[normalizeSkuKey(item.sku)]);
+        if (!hasPhoto && item.linkedItems) {
+          for (const ref of item.linkedItems) {
+            if (productPhotos[normalizeSkuKey(ref.sku)]) {
+              hasPhoto = true;
+              break;
+            }
+          }
+        }
+        if (photoFilter === 'no_photo' && hasPhoto) return false;
+        if (photoFilter === 'has_photo' && !hasPhoto) return false;
       }
       if (vendorFilter !== 'all') {
         const rawId = String(item.vendorId ?? '').trim();
@@ -674,11 +724,13 @@ export function StockLevelsView({
     healthFilter,
     abcFilter,
     liquorFilter,
+    photoFilter,
     categoryFilter,
     vendorFilter,
     sortField,
     sortAsc,
     vendorNames,
+    productPhotos,
   ]);
 
   const hasActiveFilters =
@@ -686,6 +738,7 @@ export function StockLevelsView({
     healthFilter !== 'all' ||
     abcFilter !== 'all' ||
     liquorFilter !== 'all' ||
+    photoFilter !== 'all' ||
     categoryFilter !== 'all' ||
     vendorFilter !== 'all';
 
@@ -694,6 +747,7 @@ export function StockLevelsView({
     setHealthFilter('all');
     setAbcFilter('all');
     setLiquorFilter('all');
+    setPhotoFilter('all');
     setCategoryFilter('all');
     setVendorFilter('all');
     setPage(0);
@@ -1097,6 +1151,18 @@ export function StockLevelsView({
     closeEditDrawer();
   };
 
+  const handleArchiveFromEdit = async () => {
+    if (!editingSku) return;
+    const skuToArchive = editingSku.sku;
+    const nextItem = editNavInfo.nextItem ?? editNavInfo.prevItem;
+    await onArchiveProduct(skuToArchive);
+    if (nextItem) {
+      loadItemIntoEditForm(nextItem);
+    } else {
+      closeEditDrawer();
+    }
+  };
+
   if (isLoading) {
     return (
       <div className="space-y-6">
@@ -1115,6 +1181,27 @@ export function StockLevelsView({
   }
 
   if (items.length === 0) {
+    if (archivedCount > 0) {
+      return (
+        <div className="bg-white border border-slate-200 rounded-xl p-12 text-center max-w-2xl mx-auto mt-8">
+          <h2 className="text-xl font-bold text-slate-900 mb-2">All synced products are archived</h2>
+          <p className="text-sm text-slate-600 leading-relaxed mb-6">
+            You have {archivedCount.toLocaleString()} archived{' '}
+            {archivedCount === 1 ? 'product' : 'products'} hidden from Stock Levels while keeping
+            their sales history intact. Open Settings to view or unarchive them.
+          </p>
+          <button
+            type="button"
+            onClick={onGoToSettings}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Archive className="w-4 h-4" />
+            Manage Archived Products
+          </button>
+        </div>
+      );
+    }
+
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-12 text-center max-w-2xl mx-auto mt-8">
         <h2 className="text-xl font-bold text-slate-900 mb-2">No inventory synced yet</h2>
@@ -1172,6 +1259,7 @@ export function StockLevelsView({
           <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
             {formatNumber(kpis.totalUnits, 1)} units
             {totalLinkedCount > 0 ? ` · ${totalLinkedCount} linked` : ''}
+            {archivedCount > 0 ? ` · ${archivedCount} archived` : ''}
           </p>
         </div>
 
@@ -1386,6 +1474,46 @@ export function StockLevelsView({
                 ))}
               </select>
             )}
+
+            <button
+              type="button"
+              aria-pressed={photoFilter === 'no_photo'}
+              onClick={() => {
+                setPhotoFilter((prev) => (prev === 'no_photo' ? 'all' : 'no_photo'));
+                setPage(0);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                photoFilter === 'no_photo'
+                  ? 'bg-blue-50 text-blue-800 border-blue-300 font-semibold'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300'
+              }`}
+            >
+              <ImageOff className="w-3.5 h-3.5 shrink-0" />
+              <span>No Picture</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-75">
+                ({missingFieldCounts.noPhoto.toLocaleString()})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={liquorFilter === '__unassigned__'}
+              onClick={() => {
+                setLiquorFilter((prev) => (prev === '__unassigned__' ? 'all' : '__unassigned__'));
+                setPage(0);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                liquorFilter === '__unassigned__'
+                  ? 'bg-blue-50 text-blue-800 border-blue-300 font-semibold'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300'
+              }`}
+            >
+              <Tag className="w-3.5 h-3.5 shrink-0" />
+              <span>No Liquor Type</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-75">
+                ({missingFieldCounts.noLiquor.toLocaleString()})
+              </span>
+            </button>
           </div>
 
           <div className="flex items-center gap-2">
@@ -1742,6 +1870,22 @@ export function StockLevelsView({
                     <span>Clear Selection</span>
                   </button>
                   <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={selectedItemsForBulk.length === 0}
+                    onClick={() => {
+                      setSelectMenuOpen(false);
+                      void handleBulkArchive();
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2"
+                  >
+                    <Archive className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                    <span>
+                      Archive Selected
+                      {selectedItemsForBulk.length > 0 ? ` (${selectedItemsForBulk.length})` : ''}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     role="menuitem"
@@ -2581,6 +2725,16 @@ export function StockLevelsView({
                   <button
                     type="button"
                     disabled={isSavingEdit}
+                    title="Hide from Stock Levels & Ordering while keeping all sales history"
+                    onClick={() => void handleArchiveFromEdit()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap disabled:opacity-40 cursor-pointer"
+                  >
+                    <Archive className="w-3.5 h-3.5 text-slate-500" />
+                    Archive
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingEdit}
                     onClick={() => setConfirmDeleteOpen(true)}
                     className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap disabled:opacity-40 cursor-pointer"
                   >
@@ -2713,8 +2867,21 @@ export function StockLevelsView({
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  title="Hide from Stock Levels & Ordering while keeping all sales history"
+                  onClick={async () => {
+                    const sku = selectedSku.sku;
+                    setSelectedSkuKey(null);
+                    await onArchiveProduct(sku);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Archive className="w-3.5 h-3.5 text-slate-500" />
+                  Archive
+                </button>
+                <button
+                  type="button"
                   onClick={() => openEditDrawer(selectedSku)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <Pencil className="w-3.5 h-3.5" />
                   Edit

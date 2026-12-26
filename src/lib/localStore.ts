@@ -173,7 +173,7 @@ function sanitizeLiquorTypes(raw: unknown): string[] {
   return out;
 }
 
-function sanitizeDeletedSkus(raw: unknown): string[] {
+function sanitizeSkuKeyList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: string[] = [];
@@ -184,7 +184,7 @@ function sanitizeDeletedSkus(raw: unknown): string[] {
       seen.add(clean);
       out.push(clean);
     }
-    if (out.length >= 2000) break;
+    if (out.length >= 5000) break;
   }
   return out;
 }
@@ -265,6 +265,7 @@ export function buildDefaultPreferences(uid: string): UserPreferences {
     skuLinks: {},
     liquorTypes: [...LIQUOR_TYPES],
     deletedSkus: [],
+    archivedSkus: [],
   };
 }
 
@@ -298,7 +299,8 @@ export function loadLocalPreferences(uid: string): UserPreferences {
       productOverrides: sanitizeProductOverrides(parsed.productOverrides),
       skuLinks: sanitizeSkuLinks(parsed.skuLinks),
       liquorTypes: sanitizeLiquorTypes(parsed.liquorTypes),
-      deletedSkus: sanitizeDeletedSkus(parsed.deletedSkus),
+      deletedSkus: sanitizeSkuKeyList(parsed.deletedSkus),
+      archivedSkus: sanitizeSkuKeyList(parsed.archivedSkus),
     };
   } catch {
     return defaults;
@@ -325,7 +327,8 @@ export function saveLocalPreferences(uid: string, prefs: UserPreferences): void 
     productOverrides: sanitizeProductOverrides(prefs.productOverrides),
     skuLinks: sanitizeSkuLinks(prefs.skuLinks),
     liquorTypes: sanitizeLiquorTypes(prefs.liquorTypes),
-    deletedSkus: sanitizeDeletedSkus(prefs.deletedSkus),
+    deletedSkus: sanitizeSkuKeyList(prefs.deletedSkus),
+    archivedSkus: sanitizeSkuKeyList(prefs.archivedSkus),
   };
 
   window.localStorage.setItem(`${PREFS_KEY_PREFIX}${uid}`, JSON.stringify(clean));

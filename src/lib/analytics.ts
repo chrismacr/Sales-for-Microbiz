@@ -306,9 +306,19 @@ export function resolveDateBounds(
   filter: DateRangeFilter,
   referenceDates: string[]
 ): { start: string; end: string; spanDays: number } {
-  const validDates = referenceDates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
-  const latestDataDate = validDates.length > 0 ? validDates[validDates.length - 1] : new Date().toISOString().slice(0, 10);
-  const earliestDataDate = validDates.length > 0 ? validDates[0] : latestDataDate;
+  let earliestDataDate = '';
+  let latestDataDate = '';
+  for (let i = 0; i < referenceDates.length; i++) {
+    const d = referenceDates[i];
+    if (d.length === 10 && d.charCodeAt(4) === 45 && d.charCodeAt(7) === 45 && /^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      if (!earliestDataDate || d < earliestDataDate) earliestDataDate = d;
+      if (!latestDataDate || d > latestDataDate) latestDataDate = d;
+    }
+  }
+  if (!latestDataDate) {
+    latestDataDate = new Date().toISOString().slice(0, 10);
+    earliestDataDate = latestDataDate;
+  }
 
   if (filter.preset === 'custom') {
     const start = filter.startDate || earliestDataDate;
@@ -462,6 +472,7 @@ export function buildEnrichedInventory(params: {
   periodDays: number;
   skuLinks?: Record<string, string>;
   deletedSkus?: string[];
+  archivedSkus?: string[];
 }): EnrichedSkuItem[] {
   const {
     products,
@@ -476,9 +487,11 @@ export function buildEnrichedInventory(params: {
     periodDays,
     skuLinks = {},
     deletedSkus = [],
+    archivedSkus = [],
   } = params;
 
   const deletedSet = new Set<string>(deletedSkus.map((s) => normalizeSkuKey(s)).filter(Boolean));
+  const archivedSet = new Set<string>(archivedSkus.map((s) => normalizeSkuKey(s)).filter(Boolean));
   const activeProducts =
     deletedSet.size > 0
       ? products.filter((p) => !deletedSet.has(normalizeSkuKey(p.sku)))
@@ -764,6 +777,7 @@ export function buildEnrichedInventory(params: {
 
     rawItems.push({
       ...prod,
+      archived: archivedSet.has(key),
       nightPrice,
       vendorId: effectiveVendorId,
       vendor: effectiveVendor,
@@ -828,6 +842,38 @@ export interface TimeSeriesPoint {
   units: number;
 }
 
+const ISO_DOW_CACHE = new Map<string, number>();
+const ISO_WEEK_MONDAY_CACHE = new Map<string, string>();
+
+function getCachedIsoDow(dateStr: string): number {
+  let cached = ISO_DOW_CACHE.get(dateStr);
+  if (cached !== undefined) return cached;
+  if (dateStr.length !== 10 || dateStr.charCodeAt(4) !== 45 || dateStr.charCodeAt(7) !== 45) {
+    ISO_DOW_CACHE.set(dateStr, -1);
+    return -1;
+  }
+  const dt = new Date(`${dateStr}T00:00:00Z`);
+  const dow = Number.isNaN(dt.getTime()) ? -1 : dt.getUTCDay();
+  ISO_DOW_CACHE.set(dateStr, dow);
+  return dow;
+}
+
+function getCachedIsoWeekMonday(dateStr: string): string {
+  let cached = ISO_WEEK_MONDAY_CACHE.get(dateStr);
+  if (cached !== undefined) return cached;
+  const dt = new Date(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(dt.getTime())) {
+    ISO_WEEK_MONDAY_CACHE.set(dateStr, dateStr);
+    return dateStr;
+  }
+  const day = dt.getUTCDay();
+  const diff = day === 0 ? 6 : day - 1;
+  const monday = new Date(dt.getTime() - diff * 86400000);
+  cached = monday.toISOString().slice(0, 10);
+  ISO_WEEK_MONDAY_CACHE.set(dateStr, cached);
+  return cached;
+}
+
 export function buildSalesTimeSeries(
   sales: SalesRecord[],
   granularity: 'day' | 'week' | 'month'
@@ -840,29 +886,28 @@ export function buildSalesTimeSeries(
     if (granularity === 'month') {
       key = s.date.slice(0, 7);
     } else if (granularity === 'week') {
-      const dt = new Date(`${s.date}T00:00:00Z`);
-      const day = dt.getUTCDay();
-      const diff = day === 0 ? 6 : day - 1;
-      const monday = new Date(dt.getTime() - diff * 86400000);
-      key = monday.toISOString().slice(0, 10);
+      key = getCachedIsoWeekMonday(s.date);
     }
 
-    const cur = buckets.get(key) ?? {
-      bucket: key,
-      revenue: 0,
-      cogs: 0,
-      grossProfit: 0,
-      units: 0,
-    };
+    let cur = buckets.get(key);
+    if (!cur) {
+      cur = {
+        bucket: key,
+        revenue: 0,
+        cogs: 0,
+        grossProfit: 0,
+        units: 0,
+      };
+      buckets.set(key, cur);
+    }
     cur.revenue += s.revenue;
     cur.cogs += s.cost;
     cur.grossProfit += s.revenue - s.cost;
     cur.units += s.qty;
-    buckets.set(key, cur);
   }
 
   return Array.from(buckets.values())
-    .sort((a, b) => a.bucket.localeCompare(b.bucket))
+    .sort((a, b) => compareAscii(a.bucket, b.bucket))
     .map((pt) => ({
       bucket: pt.bucket,
       revenue: Number(pt.revenue.toFixed(2)),
@@ -947,7 +992,7 @@ export function buildOrderSuggestions(params: {
   const suggestions: OrderSuggestionItem[] = [];
 
   for (const item of items) {
-    if (item.discontinued) continue;
+    if (item.discontinued || item.archived) continue;
 
     const rawVendorId = (item.vendorId ?? '').trim();
     const displayVendor = resolveVendorName(rawVendorId, item.vendor, vendorNames);
@@ -1030,8 +1075,16 @@ export function buildOrderSuggestions(params: {
   );
 }
 
+const NATURAL_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+export function compareAscii(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 export function compareNatural(a: string, b: string): number {
-  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  if (a === b) return 0;
+  return NATURAL_COLLATOR.compare(a, b);
 }
 
 export interface SalesGroupBreakdownRow {
@@ -1308,10 +1361,9 @@ export function buildDayOfWeekSales(sales: SalesRecord[]): DayOfWeekSalesRow[] {
   }));
 
   for (const s of sales) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(s.date)) continue;
-    const dt = new Date(`${s.date}T00:00:00Z`);
-    const dow = dt.getUTCDay();
-    if (!Number.isInteger(dow) || dow < 0 || dow > 6) continue;
+    if (!s.date) continue;
+    const dow = getCachedIsoDow(s.date);
+    if (dow < 0 || dow > 6) continue;
     const b = buckets[dow];
     b.dates.add(s.date);
     if (s.invoiceNo) b.invoices.add(`${s.date}|${s.invoiceNo}`);
@@ -1446,6 +1498,7 @@ export function buildSlowMoverItems(params: {
   const rows: SlowMoverRow[] = [];
 
   for (const item of items) {
+    if (item.archived) continue;
     if (item.onHand <= 0) continue;
     if (item.salesUnits > maxUnitsSold) continue;
 
@@ -1586,21 +1639,19 @@ export function buildDayNightTrend(
     if (granularity === 'month') {
       bucket = s.date.slice(0, 7);
     } else if (granularity === 'week') {
-      const dt = new Date(`${s.date}T00:00:00Z`);
-      if (!Number.isNaN(dt.getTime())) {
-        const day = dt.getUTCDay();
-        const diff = day === 0 ? -6 : 1 - day;
-        dt.setUTCDate(dt.getUTCDate() + diff);
-        bucket = dt.toISOString().slice(0, 10);
-      }
+      bucket = getCachedIsoWeekMonday(s.date);
     }
 
-    const cur = map.get(bucket) ?? {
-      dayRevenue: 0,
-      nightRevenue: 0,
-      dayUnits: 0,
-      nightUnits: 0,
-    };
+    let cur = map.get(bucket);
+    if (!cur) {
+      cur = {
+        dayRevenue: 0,
+        nightRevenue: 0,
+        dayUnits: 0,
+        nightUnits: 0,
+      };
+      map.set(bucket, cur);
+    }
     if (getSaleShift(s) === 'day') {
       cur.dayRevenue += s.revenue;
       cur.dayUnits += s.qty;
@@ -1608,11 +1659,10 @@ export function buildDayNightTrend(
       cur.nightRevenue += s.revenue;
       cur.nightUnits += s.qty;
     }
-    map.set(bucket, cur);
   }
 
   return Array.from(map.entries())
-    .sort((a, b) => a[0].localeCompare(b[0]))
+    .sort((a, b) => compareAscii(a[0], b[0]))
     .map(([bucket, v]) => ({
       bucket,
       dayRevenue: Number(v.dayRevenue.toFixed(2)),
@@ -1642,9 +1692,9 @@ export function buildDayNightDow(sales: SalesRecord[]): DayNightDowPoint[] {
 
   for (const s of sales) {
     if (!s.date) continue;
-    const dt = new Date(`${s.date}T00:00:00Z`);
-    if (Number.isNaN(dt.getTime())) continue;
-    const b = buckets[dt.getUTCDay()];
+    const dow = getCachedIsoDow(s.date);
+    if (dow < 0 || dow > 6) continue;
+    const b = buckets[dow];
     if (getSaleShift(s) === 'day') {
       b.dayRevenue += s.revenue;
     } else {
@@ -1972,9 +2022,9 @@ export function buildClerkSalesBreakdown(sales: SalesRecord[]): ClerkSalesBreakd
 
     entry.salesRecords.sort(
       (a, b) =>
-        String(b.date ?? '').localeCompare(String(a.date ?? '')) ||
-        compareNatural(String(b.invoiceNo ?? ''), String(a.invoiceNo ?? '')) ||
-        compareNatural(String(a.sku ?? ''), String(b.sku ?? ''))
+        compareAscii(b.date || '', a.date || '') ||
+        compareNatural(b.invoiceNo || '', a.invoiceNo || '') ||
+        compareNatural(a.sku || '', b.sku || '')
     );
 
     rows.push({

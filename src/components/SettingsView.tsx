@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   Check,
   Pencil,
   Plus,
@@ -10,7 +12,13 @@ import {
   Wine,
   X,
 } from 'lucide-react';
-import { compareNatural, formatItemName, normalizeSkuKey } from '../lib/analytics';
+import {
+  compareNatural,
+  formatCurrency,
+  formatItemName,
+  formatNumber,
+  normalizeSkuKey,
+} from '../lib/analytics';
 import type { EnrichedSkuItem, ProductRecord, UserPreferences } from '../types/inventory';
 
 interface SettingsViewProps {
@@ -21,6 +29,8 @@ interface SettingsViewProps {
   onRenameLiquorType: (oldName: string, newName: string) => Promise<void> | void;
   onDeleteLiquorType: (name: string, clearAssignedProducts: boolean) => Promise<void> | void;
   onRestoreDefaultLiquorTypes: () => Promise<void> | void;
+  onUnarchiveProduct: (sku: string) => Promise<void> | void;
+  onUnarchiveAllProducts: () => Promise<void> | void;
   onRestoreDeletedSku: (sku: string) => Promise<void> | void;
   onRestoreAllDeletedSkus: () => Promise<void> | void;
   onSaveWorkspaceSettings: (updates: Partial<UserPreferences>) => Promise<void> | void;
@@ -34,6 +44,8 @@ export function SettingsView({
   onRenameLiquorType,
   onDeleteLiquorType,
   onRestoreDefaultLiquorTypes,
+  onUnarchiveProduct,
+  onUnarchiveAllProducts,
   onRestoreDeletedSku,
   onRestoreAllDeletedSkus,
   onSaveWorkspaceSettings,
@@ -41,6 +53,7 @@ export function SettingsView({
   // Liquor Type manager state
   const [newTypeName, setNewTypeName] = useState('');
   const [typeSearch, setTypeSearch] = useState('');
+  const [archivedSearch, setArchivedSearch] = useState('');
   const [editingType, setEditingType] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [deletingType, setDeletingType] = useState<string | null>(null);
@@ -90,6 +103,38 @@ export function SettingsView({
     }
     return map;
   }, [allProducts]);
+
+  const enrichedItemBySkuKey = useMemo(() => {
+    const map = new Map<string, EnrichedSkuItem>();
+    for (const it of items) {
+      map.set(normalizeSkuKey(it.sku), it);
+    }
+    return map;
+  }, [items]);
+
+  const archivedEntries = useMemo(() => {
+    const q = archivedSearch.trim().toLowerCase();
+    return preferences.archivedSkus
+      .map((skuKey) => {
+        const enriched = enrichedItemBySkuKey.get(skuKey);
+        const name = enriched?.name ?? productNameBySkuKey.get(skuKey) ?? '';
+        return {
+          skuKey,
+          name,
+          category: enriched?.category ?? '',
+          liquorType: enriched?.liquorType ?? '',
+          onHand: enriched?.onHand ?? null,
+          salesRevenue: enriched?.salesRevenue ?? 0,
+          salesUnits: enriched?.salesUnits ?? 0,
+        };
+      })
+      .filter((entry) => {
+        if (!q) return true;
+        return `${entry.skuKey} ${entry.name} ${entry.category} ${entry.liquorType}`
+          .toLowerCase()
+          .includes(q);
+      });
+  }, [preferences.archivedSkus, enrichedItemBySkuKey, productNameBySkuKey, archivedSearch]);
 
   const managedUpperSet = useMemo(
     () => new Set(preferences.liquorTypes.map((lt) => lt.trim().toUpperCase())),
@@ -547,7 +592,112 @@ export function SettingsView({
         </form>
       </section>
 
-      {/* Section 3: Deleted Products (shown only when items have been deleted) */}
+      {/* Section 3: Archived Products */}
+      <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 shrink-0 mt-0.5">
+              <Archive className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Archived Products</h2>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Archived items are hidden from Stock Levels, Order Suggestions, and Slow Movers
+                while keeping all of their sales history, edits, and reports intact.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-xs font-mono tabular-nums text-slate-500 px-2.5 py-1 bg-slate-100 rounded-md">
+              {preferences.archivedSkus.length} archived
+            </span>
+            {preferences.archivedSkus.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void onUnarchiveAllProducts()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ArchiveRestore className="w-3.5 h-3.5" />
+                Unarchive All ({preferences.archivedSkus.length})
+              </button>
+            )}
+          </div>
+        </div>
+
+        {preferences.archivedSkus.length > 0 && (
+          <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-200">
+            <div className="relative max-w-sm">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={archivedSearch}
+                onChange={(e) => setArchivedSearch(e.target.value)}
+                placeholder="Search archived SKU, name, category..."
+                aria-label="Filter archived products"
+                className="w-full pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+          </div>
+        )}
+
+        {preferences.archivedSkus.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500">
+            No archived products yet. Use the Archive button on any product in Stock Levels to hide
+            it from active stock while keeping its sales history.
+          </div>
+        ) : archivedEntries.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500">
+            No archived products match &ldquo;{archivedSearch}&rdquo;.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {archivedEntries.map((entry) => (
+              <div
+                key={entry.skuKey}
+                className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                    <span className="font-mono text-xs font-semibold text-slate-800">
+                      {entry.skuKey}
+                    </span>
+                    {entry.name && (
+                      <span className="text-sm font-medium text-slate-900 truncate">
+                        {entry.name}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500 mt-0.5">
+                    {entry.category && <span>{entry.category}</span>}
+                    {entry.liquorType && <span>· {entry.liquorType}</span>}
+                    {entry.onHand !== null && (
+                      <span className="font-mono tabular-nums">
+                        · {formatNumber(entry.onHand, 2)} on hand
+                      </span>
+                    )}
+                    {entry.salesRevenue !== 0 && (
+                      <span className="font-mono tabular-nums text-emerald-700">
+                        · {formatCurrency(entry.salesRevenue)} sales ({formatNumber(entry.salesUnits, 1)} units)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void onUnarchiveProduct(entry.skuKey)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ArchiveRestore className="w-3.5 h-3.5" />
+                  Unarchive
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Section 4: Deleted Products (shown only when items have been deleted) */}
       {preferences.deletedSkus.length > 0 && (
         <section className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
           <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

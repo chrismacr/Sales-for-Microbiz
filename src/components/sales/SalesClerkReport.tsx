@@ -10,7 +10,6 @@ import {
 } from 'recharts';
 import { Download, FileText, Moon, Search, Sun, X } from 'lucide-react';
 import {
-  compareNatural,
   formatCompactCurrency,
   formatCurrency,
   formatNumber,
@@ -732,11 +731,6 @@ export function SalesClerkReport({
                     ) : (
                       filteredModalInvoices
                         .slice(0, 300)
-                        .sort(
-                          (a, b) =>
-                            String(b.date ?? '').localeCompare(String(a.date ?? '')) ||
-                            compareNatural(String(b.invoiceNo ?? ''), String(a.invoiceNo ?? ''))
-                        )
                         .map((inv, idx) => {
                           const shift = getSaleShift(inv);
                           const custTag = (inv.custNum ?? '').trim();
