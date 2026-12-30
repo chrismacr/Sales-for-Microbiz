@@ -96,6 +96,7 @@ import {
   type VendorSortField,
 } from './sales/SalesVendorReport';
 import { SalesPromotionsReport } from './sales/SalesPromotionsReport';
+import { SalesCurrentReport } from './sales/SalesCurrentReport';
 import {
   SalesTrendingReport,
   type TrendingDirectionFilter,
@@ -104,8 +105,9 @@ import {
 
 type SalesReportTab =
   | 'overview'
-  | 'trending'
+  | 'current'
   | 'eod'
+  | 'trending'
   | 'dayNight'
   | 'categoryLiquor'
   | 'vendor'
@@ -116,8 +118,9 @@ type SalesReportTab =
 
 const REPORT_TABS: { id: SalesReportTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
-  { id: 'trending', label: 'Trending' },
+  { id: 'current', label: 'Current Sales' },
   { id: 'eod', label: 'End of Day' },
+  { id: 'trending', label: 'Trending' },
   { id: 'dayNight', label: 'Day vs Night' },
   { id: 'categoryLiquor', label: 'Category & Liquor' },
   { id: 'vendor', label: 'By Vendor' },
@@ -736,9 +739,9 @@ export function SalesReportsView({
     dateRangeEnd,
   ]);
 
-  // --- End of Day workspace index (lazy: computed only while End of Day tab is active) ---
+  // --- End of Day & Current Sales workspace index (lazy: computed while End of Day or Current Sales tab is active) ---
   const eodWorkspace = useMemo(() => {
-    if (activeReport !== 'eod') return null;
+    if (activeReport !== 'eod' && activeReport !== 'current') return null;
     return buildEodWorkspaceIndex(eodRecords, allSales);
   }, [activeReport, eodRecords, allSales]);
 
@@ -1056,6 +1059,8 @@ export function SalesReportsView({
         return filteredSales.length > 0 || topSkus.length > 0;
       case 'trending':
         return trendingRows.length > 0 && trendingSummary !== null;
+      case 'current':
+        return (eodWorkspace?.openShift?.matchedInvoiceCount ?? 0) > 0;
       case 'eod':
         return (eodWorkspace?.sessions.length ?? 0) > 0;
       case 'dayNight':
@@ -1270,7 +1275,7 @@ export function SalesReportsView({
           })}
         </div>
 
-        {activeReport !== 'eod' && (
+        {activeReport !== 'eod' && activeReport !== 'current' && (
         <div className="p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3">
             {activeReport === 'trending' ? (
@@ -1461,6 +1466,23 @@ export function SalesReportsView({
           sortDir={trendingSortDir}
           onToggleSort={toggleTrendingSort}
           onSelectProductSku={onSelectProductSku}
+        />
+      )}
+
+      {/* Current Sales (Since Last End of Day) */}
+      {activeReport === 'current' && eodWorkspace && (
+        <SalesCurrentReport
+          workspace={eodWorkspace}
+          products={allProducts}
+          skuLinks={skuLinks}
+          vendorNames={vendorNames}
+          onSelectProductSku={onSelectProductSku}
+          onJumpToEod={() => {
+            setActiveReport('eod');
+            window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+          }}
+          onGoToSync={onGoToSync}
+          onNotify={onNotify}
         />
       )}
 

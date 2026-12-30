@@ -533,6 +533,24 @@ export function buildEodWorkspaceIndex(
         trailing
       );
     }
+  } else if (latestClosedDate) {
+    const trailing = allInvoices
+      .filter((inv) => inv.date && inv.date > latestClosedDate)
+      .sort((a, b) => {
+        const ka = `${a.date}T${a.time || '00:00:00'}`;
+        const kb = `${b.date}T${b.time || '00:00:00'}`;
+        return ka.localeCompare(kb);
+      });
+    if (trailing.length > 0) {
+      openShift = summarizeMatchedInvoices(
+        '__open_shift__',
+        true,
+        `Open Shift (Since Last EOD)`,
+        null,
+        'open_shift',
+        trailing
+      );
+    }
   }
 
   // Return newest closeouts first so index 0 is always the Last End of Day
