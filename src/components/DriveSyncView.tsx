@@ -31,6 +31,7 @@ interface DriveSyncViewProps {
   syncProgressMsg: string | null;
   onChooseLocalFolder: () => Promise<void>;
   onSyncNow: () => Promise<void>;
+  onFullResync: () => Promise<void>;
   onUploadLocalDbfs: (files: FileList) => Promise<void>;
   onSaveSettings: (updates: Partial<UserPreferences>) => Promise<void>;
   onRemapColumns: (
@@ -58,6 +59,7 @@ export function DriveSyncView({
   syncProgressMsg,
   onChooseLocalFolder,
   onSyncNow,
+  onFullResync,
   onUploadLocalDbfs,
   onSaveSettings,
   onRemapColumns,
@@ -134,7 +136,7 @@ export function DriveSyncView({
             )}
             <p className="text-xs text-slate-500 mt-1">
               {snapshot?.syncedAtIso
-                ? `Last synced ${new Date(snapshot.syncedAtIso).toLocaleString('en-US')} · ${snapshot.totalSkus.toLocaleString()} SKUs`
+                ? `Last synced ${new Date(snapshot.syncedAtIso).toLocaleString('en-US')} · ${snapshot.totalSkus.toLocaleString()} SKUs · Sync Now pulls only new sales & POs since last sync`
                 : 'Point to your local Microbiz folder (e.g. C:\\Microbiz or a Google Drive for Desktop folder) containing product.dbf, invoice.dbf, and po_hi.dbf.'}
             </p>
           </div>
@@ -149,6 +151,17 @@ export function DriveSyncView({
               >
                 <FolderOpen className="w-3.5 h-3.5 text-blue-700" />
                 {preferences.driveFolderId ? 'Change Folder' : 'Choose Local Folder'}
+              </button>
+            )}
+            {canSyncLinkedFolder && snapshot?.syncedAtIso && (
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={() => void onFullResync()}
+                title="Re-read all rows from product.dbf, invoice.dbf, and po_hi.dbf from scratch"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              >
+                Full Resync
               </button>
             )}
             <button
@@ -218,7 +231,11 @@ export function DriveSyncView({
                   meta && meta.rowCount > 0 ? 'text-emerald-700' : 'text-slate-400'
                 }`}
               >
-                {meta && meta.rowCount > 0 ? 'Synced' : 'Not loaded'}
+                {meta && meta.rowCount > 0
+                  ? meta.watermark
+                    ? 'Synced (Incremental)'
+                    : 'Synced'
+                  : 'Not loaded'}
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-1">{role}</p>

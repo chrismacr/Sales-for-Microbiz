@@ -90,6 +90,7 @@ export interface EvaluatedDeal {
   needsPriceReset: boolean;
   priceResetReason: string | null;
   status: DealStatus;
+  isLastPo: boolean;
   nextHigherCostDate: string | null;
   nextHigherCost: number | null;
   dailySeries: DealDailyPoint[];
@@ -121,6 +122,7 @@ export interface PromotionsReportBundle {
     soldThroughCount: number;
     priceAlertCount: number;
     slowCount: number;
+    lastPoCount: number;
     totalBuyIn: number;
     totalRevenue: number;
     totalGrossProfit: number;
@@ -175,6 +177,7 @@ interface RawDealSeed {
   vendor: string;
   poNo: string;
   notes: string;
+  isLastPo: boolean;
   nextHigherCostDate: string | null;
   nextHigherCost: number | null;
   latestRestockDate: string | null;
@@ -366,11 +369,18 @@ export function buildPromotionsReport(params: {
       (r) => dealRef > 0 && r.unitCost >= dealRef * 1.03
     );
     const latestAfter = laterReceipts.length > 0 ? laterReceipts[laterReceipts.length - 1] : null;
+    const lastSkuReceipt = receipts.length > 0 ? receipts[receipts.length - 1] : null;
+    const promoPoClean = (promo.poNo || '').trim();
+    const isLastPo =
+      lastSkuReceipt === null
+        ? true
+        : (promoPoClean !== '' && promoPoClean === lastSkuReceipt.poNo) ||
+          promo.startDate >= lastSkuReceipt.date;
 
     const startMs = parseIsoMs(promo.startDate);
     const endMs = promo.endDate ? parseIsoMs(promo.endDate) : startMs + 30 * 86_400_000;
     const cov = manualCoverageBySku.get(cKey) ?? [];
-    cov.push({ startMs, endMs, poNo: (promo.poNo || '').trim() });
+    cov.push({ startMs, endMs, poNo: promoPoClean });
     manualCoverageBySku.set(cKey, cov);
 
     seeds.push({
@@ -392,6 +402,7 @@ export function buildPromotionsReport(params: {
         'Vendor',
       poNo: promo.poNo || '',
       notes: promo.notes || '',
+      isLastPo,
       nextHigherCostDate: nextHigher?.date ?? null,
       nextHigherCost: nextHigher?.unitCost ?? null,
       latestRestockDate: latestAfter?.date ?? null,
@@ -494,6 +505,9 @@ export function buildPromotionsReport(params: {
 
       const displayName = prod ? formatItemName(prod.name) || prod.name : b.sku;
       const dropPctRounded = Math.round(((b.regularCost - avgDealCost) / b.regularCost) * 100);
+      const lastSkuReceipt = receipts[receipts.length - 1];
+      const isLastPo =
+        b.endIdx === receipts.length - 1 || b.lastDate >= lastSkuReceipt.date;
 
       seeds.push({
         id: makeUniqueSeedId(`auto:${cKey}:${b.startDate}:${b.poNos[0] || 'po'}:${b.endIdx}`),
@@ -508,6 +522,7 @@ export function buildPromotionsReport(params: {
         vendor: b.vendor,
         poNo: b.poNos.join(', '),
         notes: '',
+        isLastPo,
         nextHigherCostDate: nextHigher?.date ?? null,
         nextHigherCost: nextHigher?.unitCost ?? null,
         latestRestockDate: latestAfter?.date ?? null,
@@ -845,6 +860,7 @@ export function buildPromotionsReport(params: {
       needsPriceReset,
       priceResetReason,
       status,
+      isLastPo: seed.isLastPo && (seed.origin === 'auto' || isLatestDealForSku),
       nextHigherCostDate: seed.nextHigherCostDate,
       nextHigherCost: seed.nextHigherCost !== null ? Number(seed.nextHigherCost.toFixed(2)) : null,
       dailySeries,
@@ -964,6 +980,7 @@ export function buildPromotionsReport(params: {
       soldThroughCount: evaluatedDeals.filter((d) => d.status === 'sold_through').length,
       priceAlertCount: evaluatedDeals.filter((d) => d.needsPriceReset).length,
       slowCount: evaluatedDeals.filter((d) => d.status === 'slow').length,
+      lastPoCount: evaluatedDeals.filter((d) => d.isLastPo).length,
       totalBuyIn: Number(totalBuyIn.toFixed(2)),
       totalRevenue: Number(totalRevenue.toFixed(2)),
       totalGrossProfit: Number(totalGrossProfit.toFixed(2)),

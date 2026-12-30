@@ -6,6 +6,7 @@ import {
   LIQUOR_TYPES,
   type CostHistoryEntry,
   type DbfFileMeta,
+  type DbfIncrementalWatermark,
   type DealPromotion,
   type InventorySnapshotMeta,
   type MovementRecord,
@@ -40,14 +41,45 @@ function clampStr(val: string | undefined, maxLen: number): string {
   return (val ?? '').slice(0, maxLen);
 }
 
+function sanitizeWatermark(
+  wm: DbfIncrementalWatermark | undefined
+): DbfIncrementalWatermark | undefined {
+  if (!wm || typeof wm !== 'object') return undefined;
+  const headerLength = Math.round(Number(wm.headerLength) || 0);
+  const recordLength = Math.round(Number(wm.recordLength) || 0);
+  const rawRecordCount = Math.round(Number(wm.rawRecordCount) || 0);
+  const firstRecordFingerprint =
+    typeof wm.firstRecordFingerprint === 'string' ? wm.firstRecordFingerprint.trim() : '';
+  const lastRecordFingerprint =
+    typeof wm.lastRecordFingerprint === 'string' ? wm.lastRecordFingerprint.trim() : '';
+  if (
+    headerLength < 33 ||
+    recordLength < 2 ||
+    rawRecordCount < 1 ||
+    !firstRecordFingerprint ||
+    !lastRecordFingerprint
+  ) {
+    return undefined;
+  }
+  return {
+    headerLength,
+    recordLength,
+    rawRecordCount,
+    firstRecordFingerprint,
+    lastRecordFingerprint,
+  };
+}
+
 function sanitizeFileMeta(meta: DbfFileMeta | undefined): DbfFileMeta {
   const src = meta ?? EMPTY_FILE_META;
+  const watermark = sanitizeWatermark(src.watermark);
   return {
     name: clampStr(src.name, 200),
     modifiedTime: clampStr(src.modifiedTime, 64),
     size: Math.max(0, Math.round(Number(src.size) || 0)),
     rowCount: Math.max(0, Math.round(Number(src.rowCount) || 0)),
     columns: (src.columns ?? []).slice(0, 150).map((c) => clampStr(c, 64)),
+    ...(watermark ? { watermark } : {}),
   };
 }
 

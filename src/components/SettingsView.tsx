@@ -66,6 +66,7 @@ interface SettingsViewProps {
   syncProgressMsg: string | null;
   onChooseLocalFolder: () => Promise<void>;
   onSyncNow: () => Promise<void>;
+  onFullResync: () => Promise<void>;
   onUploadLocalDbfs: (files: FileList) => Promise<void>;
   onRemapColumns: (
     productMapping: ProductFieldMapping,
@@ -106,6 +107,7 @@ export function SettingsView({
   syncProgressMsg,
   onChooseLocalFolder,
   onSyncNow,
+  onFullResync,
   onUploadLocalDbfs,
   onRemapColumns,
   preferences,
@@ -455,6 +457,7 @@ export function SettingsView({
           syncProgressMsg={syncProgressMsg}
           onChooseLocalFolder={onChooseLocalFolder}
           onSyncNow={onSyncNow}
+          onFullResync={onFullResync}
           onUploadLocalDbfs={onUploadLocalDbfs}
           onSaveSettings={onSaveWorkspaceSettings}
           onRemapColumns={onRemapColumns}

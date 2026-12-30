@@ -1,5 +1,6 @@
 import {
   DBF_MAPPING_NONE,
+  type DbfIncrementalWatermark,
   type InvoiceFieldMapping,
   type MovementRecord,
   type ParsedDbfTable,
@@ -104,10 +105,33 @@ function parseDbfTimeString(raw: string): string {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-/**
- * Parses binary xBase / dBase III-V / Visual FoxPro (.dbf) ArrayBuffer into columns & rows.
- */
-export function parseDbfBuffer(buffer: ArrayBuffer, fileName: string): ParsedDbfTable {
+export interface DbfHeaderInfo {
+  versionByte: number;
+  recordCount: number;
+  headerLength: number;
+  recordLength: number;
+  fields: DbfFieldDescriptor[];
+  columns: string[];
+}
+
+export interface ParsedDbfTableWithWatermark extends ParsedDbfTable {
+  watermark?: DbfIncrementalWatermark;
+  rawRecordsProcessed: number;
+}
+
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    for (let j = 0; j < sub.length; j++) {
+      binary += String.fromCharCode(sub[j]);
+    }
+  }
+  return btoa(binary);
+}
+
+export function parseDbfHeaderInfo(buffer: ArrayBuffer, fileName: string): DbfHeaderInfo {
   if (buffer.byteLength < 34) {
     throw new Error(`File "${fileName}" is too small to be a valid DBF database.`);
   }
@@ -126,7 +150,6 @@ export function parseDbfBuffer(buffer: ArrayBuffer, fileName: string): ParsedDbf
     );
   }
 
-  // Parse 32-byte field descriptors starting at byte 32 until 0x0D terminator
   const fields: DbfFieldDescriptor[] = [];
   let cursor = 32;
   let fieldOffset = 1; // Byte 0 of each record is deletion flag (0x20 active, 0x2A deleted)
@@ -158,18 +181,41 @@ export function parseDbfBuffer(buffer: ArrayBuffer, fileName: string): ParsedDbf
     throw new Error(`No columns were detected in "${fileName}".`);
   }
 
+  return {
+    versionByte,
+    recordCount,
+    headerLength,
+    recordLength,
+    fields,
+    columns: fields.map((f) => f.name),
+  };
+}
+
+function decodeDbfRecords(
+  bytes: Uint8Array,
+  view: DataView,
+  fields: DbfFieldDescriptor[],
+  recordLength: number,
+  startOffset: number,
+  recordCount: number
+): {
+  rows: Record<string, string | number | boolean | null>[];
+  deletedSkipped: number;
+  rawRecordsProcessed: number;
+} {
   const rows: Record<string, string | number | boolean | null>[] = [];
   let deletedSkipped = 0;
+  let rawRecordsProcessed = 0;
 
-  const maxRecordsAvailable = Math.floor((buffer.byteLength - headerLength) / recordLength);
-  const safeRecordCount = Math.min(recordCount, maxRecordsAvailable);
-
-  for (let i = 0; i < safeRecordCount; i++) {
-    const recStart = headerLength + i * recordLength;
+  for (let i = 0; i < recordCount; i++) {
+    const recStart = startOffset + i * recordLength;
+    if (recStart + recordLength > bytes.byteLength) break;
     const marker = bytes[recStart];
 
     // 0x1A is EOF marker
     if (marker === 0x1a) break;
+    rawRecordsProcessed = i + 1;
+
     // 0x2A ('*') means record is marked deleted in xBase
     if (marker === 0x2a) {
       deletedSkipped++;
@@ -181,7 +227,7 @@ export function parseDbfBuffer(buffer: ArrayBuffer, fileName: string): ParsedDbf
     for (const field of fields) {
       const start = recStart + field.offset;
       const end = start + field.length;
-      if (end > buffer.byteLength) {
+      if (end > bytes.byteLength) {
         row[field.name] = null;
         continue;
       }
@@ -262,12 +308,198 @@ export function parseDbfBuffer(buffer: ArrayBuffer, fileName: string): ParsedDbf
     rows.push(row);
   }
 
+  return { rows, deletedSkipped, rawRecordsProcessed };
+}
+
+/**
+ * Parses binary xBase / dBase III-V / Visual FoxPro (.dbf) ArrayBuffer into columns & rows,
+ * plus an incremental watermark for safe tail-only future syncs.
+ */
+export function parseDbfBuffer(buffer: ArrayBuffer, fileName: string): ParsedDbfTableWithWatermark {
+  const header = parseDbfHeaderInfo(buffer, fileName);
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+
+  const maxRecordsAvailable = Math.floor((buffer.byteLength - header.headerLength) / header.recordLength);
+  const safeRecordCount = Math.min(header.recordCount, maxRecordsAvailable);
+
+  const { rows, deletedSkipped, rawRecordsProcessed } = decodeDbfRecords(
+    bytes,
+    view,
+    header.fields,
+    header.recordLength,
+    header.headerLength,
+    safeRecordCount
+  );
+
+  let watermark: DbfIncrementalWatermark | undefined;
+  if (rawRecordsProcessed >= 1) {
+    const firstSlice = bytes.subarray(
+      header.headerLength,
+      header.headerLength + header.recordLength
+    );
+    const lastOffset = header.headerLength + (rawRecordsProcessed - 1) * header.recordLength;
+    const lastSlice = bytes.subarray(lastOffset, lastOffset + header.recordLength);
+    watermark = {
+      headerLength: header.headerLength,
+      recordLength: header.recordLength,
+      rawRecordCount: rawRecordsProcessed,
+      firstRecordFingerprint: uint8ArrayToBase64(firstSlice),
+      lastRecordFingerprint: uint8ArrayToBase64(lastSlice),
+    };
+  }
+
   return {
     fileName,
-    columns: fields.map((f) => f.name),
+    columns: header.columns,
     rows,
     deletedSkipped,
-    versionByte,
+    versionByte: header.versionByte,
+    watermark,
+    rawRecordsProcessed,
+  };
+}
+
+/**
+ * Parses ONLY the newly appended tail bytes of a DBF file using its header + tail slice.
+ */
+export function parseDbfTailBuffer(params: {
+  headerBuffer: ArrayBuffer;
+  tailBuffer: ArrayBuffer;
+  fileName: string;
+  startRecordIndex: number;
+  firstRecordFingerprint: string;
+  prevLastRecordFingerprint?: string;
+}): ParsedDbfTableWithWatermark {
+  const {
+    headerBuffer,
+    tailBuffer,
+    fileName,
+    startRecordIndex,
+    firstRecordFingerprint,
+    prevLastRecordFingerprint,
+  } = params;
+
+  const header = parseDbfHeaderInfo(headerBuffer, fileName);
+  const tailView = new DataView(tailBuffer);
+  const tailBytes = new Uint8Array(tailBuffer);
+
+  const tailCapacity = Math.floor(tailBuffer.byteLength / header.recordLength);
+  const expectedNew = Math.max(0, header.recordCount - startRecordIndex);
+  const countToParse = Math.min(tailCapacity, expectedNew);
+
+  const { rows, deletedSkipped, rawRecordsProcessed } = decodeDbfRecords(
+    tailBytes,
+    tailView,
+    header.fields,
+    header.recordLength,
+    0,
+    countToParse
+  );
+
+  const totalRawRecordCount = startRecordIndex + rawRecordsProcessed;
+  let lastRecordFingerprint = prevLastRecordFingerprint ?? '';
+  if (rawRecordsProcessed >= 1) {
+    const lastOffset = (rawRecordsProcessed - 1) * header.recordLength;
+    lastRecordFingerprint = uint8ArrayToBase64(
+      tailBytes.subarray(lastOffset, lastOffset + header.recordLength)
+    );
+  }
+
+  const watermark: DbfIncrementalWatermark | undefined =
+    totalRawRecordCount >= 1 && firstRecordFingerprint && lastRecordFingerprint
+      ? {
+          headerLength: header.headerLength,
+          recordLength: header.recordLength,
+          rawRecordCount: totalRawRecordCount,
+          firstRecordFingerprint,
+          lastRecordFingerprint,
+        }
+      : undefined;
+
+  return {
+    fileName,
+    columns: header.columns,
+    rows,
+    deletedSkipped,
+    versionByte: header.versionByte,
+    watermark,
+    rawRecordsProcessed,
+  };
+}
+
+/**
+ * Checks whether a full in-memory DBF buffer is a pure append on top of `prevWatermark`.
+ * If so, slices ONLY the header + newly appended tail without parsing historical rows.
+ */
+export function tryExtractIncrementalTailFromBuffer(
+  buffer: ArrayBuffer,
+  fileName: string,
+  prevWatermark: DbfIncrementalWatermark | undefined
+):
+  | { mode: 'unchanged' }
+  | {
+      mode: 'incremental';
+      headerBuffer: ArrayBuffer;
+      tailBuffer: ArrayBuffer;
+      startRecordIndex: number;
+      firstRecordFingerprint: string;
+    }
+  | { mode: 'full' } {
+  if (!prevWatermark || prevWatermark.rawRecordCount < 1 || buffer.byteLength < 34) {
+    return { mode: 'full' };
+  }
+
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  const recordCount = view.getUint32(4, true);
+  const headerLength = view.getUint16(8, true);
+  const recordLength = view.getUint16(10, true);
+
+  if (
+    headerLength !== prevWatermark.headerLength ||
+    recordLength !== prevWatermark.recordLength ||
+    headerLength > buffer.byteLength
+  ) {
+    return { mode: 'full' };
+  }
+
+  const maxRecordsAvailable = Math.floor((buffer.byteLength - headerLength) / recordLength);
+  const safeRecordCount = Math.min(recordCount, maxRecordsAvailable);
+  if (safeRecordCount < prevWatermark.rawRecordCount) {
+    return { mode: 'full' };
+  }
+
+  const firstSlice = bytes.subarray(headerLength, headerLength + recordLength);
+  if (uint8ArrayToBase64(firstSlice) !== prevWatermark.firstRecordFingerprint) {
+    return { mode: 'full' };
+  }
+
+  const prevLastOffset = headerLength + (prevWatermark.rawRecordCount - 1) * recordLength;
+  const prevLastSlice = bytes.subarray(prevLastOffset, prevLastOffset + recordLength);
+  if (uint8ArrayToBase64(prevLastSlice) !== prevWatermark.lastRecordFingerprint) {
+    return { mode: 'full' };
+  }
+
+  if (safeRecordCount === prevWatermark.rawRecordCount) {
+    return { mode: 'unchanged' };
+  }
+
+  // Verify header is still parseable
+  try {
+    parseDbfHeaderInfo(buffer.slice(0, headerLength), fileName);
+  } catch {
+    return { mode: 'full' };
+  }
+
+  const tailStart = headerLength + prevWatermark.rawRecordCount * recordLength;
+  const tailEnd = headerLength + safeRecordCount * recordLength;
+  return {
+    mode: 'incremental',
+    headerBuffer: buffer.slice(0, headerLength),
+    tailBuffer: buffer.slice(tailStart, tailEnd),
+    startRecordIndex: prevWatermark.rawRecordCount,
+    firstRecordFingerprint: prevWatermark.firstRecordFingerprint,
   };
 }
 
@@ -482,7 +714,8 @@ export function normalizeProducts(
 export function normalizeSales(
   table: ParsedDbfTable,
   mapping: InvoiceFieldMapping,
-  productLookup: Map<string, ProductRecord>
+  productLookup: Map<string, ProductRecord>,
+  startRowIndex = 0
 ): SalesRecord[] {
   const records: SalesRecord[] = [];
 
@@ -490,7 +723,9 @@ export function normalizeSales(
     const row = table.rows[i];
     const sku = asString(mapping.sku ? row[mapping.sku] : '', 64);
     const product = sku ? productLookup.get(sku.toUpperCase()) : undefined;
-    const invoiceNo = asString(mapping.invoiceNo ? row[mapping.invoiceNo] : '', 48) || `INV-${i + 1}`;
+    const invoiceNo =
+      asString(mapping.invoiceNo ? row[mapping.invoiceNo] : '', 48) ||
+      `INV-${startRowIndex + i + 1}`;
     const rawDateVal = mapping.date ? row[mapping.date] : '';
     const date = asDate(rawDateVal);
     const rawTimeVal =
@@ -561,7 +796,8 @@ export function normalizeSales(
 export function normalizeMovements(
   table: ParsedDbfTable,
   mapping: PoHiFieldMapping,
-  productLookup: Map<string, ProductRecord>
+  productLookup: Map<string, ProductRecord>,
+  startRowIndex = 0
 ): MovementRecord[] {
   const records: MovementRecord[] = [];
   const vendorNameById = new Map<string, string>();
@@ -575,7 +811,9 @@ export function normalizeMovements(
     const row = table.rows[i];
     const sku = asString(mapping.sku ? row[mapping.sku] : '', 64);
     const product = sku ? productLookup.get(sku.toUpperCase()) : undefined;
-    const poNo = asString(mapping.poNo ? row[mapping.poNo] : '', 48) || `PO-${i + 1}`;
+    const poNo =
+      asString(mapping.poNo ? row[mapping.poNo] : '', 48) ||
+      `PO-${startRowIndex + i + 1}`;
     const date = asDate(mapping.date ? row[mapping.date] : '');
     const rawMoveName = asString(mapping.name ? row[mapping.name] : '', 140);
     const name =

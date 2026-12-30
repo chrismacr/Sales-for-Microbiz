@@ -41,16 +41,20 @@ import {
   normalizeProducts,
   normalizeSales,
   parseDbfBuffer,
+  parseDbfTailBuffer,
 } from './lib/dbfParser';
 import {
   isDesktopApp,
   pickBrowserFolder,
   pickDesktopFolder,
-  readBrowserFolderDbfs,
-  readDesktopDbfFiles,
+  readBrowserFileIncremental,
+  readBrowserFolderDbfsIncremental,
+  readDesktopDbfFilesIncremental,
   scanDesktopFolder,
   type BrowserFolderHandle,
+  type DbfIncrementalReadHints,
   type LocalDbfFileInfo,
+  type LocalDbfIncrementalPayload,
 } from './lib/localFolderSync';
 import {
   appendLocalSyncLog,
@@ -266,19 +270,37 @@ function WorkspaceApp() {
     saveLocalPreferences(LOCAL_WORKSPACE_ID, next);
   }, []);
 
-  // Core parser + normalizer + local IndexedDB saver shared by local folder sync & manual DBF import
+  // Core parser + normalizer + local IndexedDB saver shared by local folder sync & manual DBF import.
+  // Supports incremental tail-only appends for invoice.dbf (sales) and po_hi.dbf (purchase orders).
   const processAndPersistTables = useCallback(
     async (params: {
       trigger: SyncTrigger;
       folderId: string;
       folderName: string;
-      productBuf?: { buffer: ArrayBuffer; name: string; modifiedTime: string };
-      invoiceBuf?: { buffer: ArrayBuffer; name: string; modifiedTime: string };
-      poHiBuf?: { buffer: ArrayBuffer; name: string; modifiedTime: string };
+      productPayload?: LocalDbfIncrementalPayload;
+      invoicePayload?: LocalDbfIncrementalPayload;
+      poHiPayload?: LocalDbfIncrementalPayload;
       prefsSnapshot: UserPreferences;
+      silentIfUnchanged?: boolean;
     }) => {
       const startTime = performance.now();
       const uid = LOCAL_WORKSPACE_ID;
+
+      const prodP = params.productPayload;
+      const invP = params.invoicePayload;
+      const poP = params.poHiPayload;
+
+      const prodChanged = Boolean(prodP && prodP.mode !== 'unchanged');
+      const invChanged = Boolean(invP && invP.mode !== 'unchanged');
+      const poChanged = Boolean(poP && poP.mode !== 'unchanged');
+
+      // Fast exit when nothing changed on disk
+      if (!prodChanged && !invChanged && !poChanged) {
+        if (!params.silentIfUnchanged) {
+          showToast('Already up to date — no new sales, POs, or product changes since last sync.');
+        }
+        return;
+      }
 
       let nextProducts = products;
       let nextSales = sales;
@@ -292,16 +314,21 @@ function WorkspaceApp() {
       let updatedInvMap = params.prefsSnapshot.invoiceMapping;
       let updatedPoMap = params.prefsSnapshot.poHiMapping;
 
-      if (params.productBuf) {
-        setSyncProgressMsg(`Parsing ${params.productBuf.name}...`);
-        const table = parseDbfBuffer(params.productBuf.buffer, params.productBuf.name);
+      let addedSalesCount: number | null = null;
+      let addedMovementsCount: number | null = null;
+      let invModeUsed: 'unchanged' | 'incremental' | 'full' | 'none' = invP ? invP.mode : 'none';
+      let poModeUsed: 'unchanged' | 'incremental' | 'full' | 'none' = poP ? poP.mode : 'none';
+
+      if (prodP && prodP.mode === 'full' && prodP.buffer) {
+        setSyncProgressMsg(`Parsing ${prodP.name}...`);
+        const table = parseDbfBuffer(prodP.buffer, prodP.name);
         rawTablesRef.current.product = table;
         updatedProdMap = autoMapProductFields(table.columns, updatedProdMap);
         nextProducts = normalizeProducts(table, updatedProdMap);
         prodMeta = {
-          name: params.productBuf.name,
-          modifiedTime: params.productBuf.modifiedTime,
-          size: params.productBuf.buffer.byteLength,
+          name: prodP.name,
+          modifiedTime: prodP.modifiedTime,
+          size: prodP.size,
           rowCount: nextProducts.length,
           columns: table.columns,
         };
@@ -312,42 +339,117 @@ function WorkspaceApp() {
         productLookup.set(p.sku.toUpperCase(), p);
       }
 
-      if (params.invoiceBuf) {
-        setSyncProgressMsg(`Parsing ${params.invoiceBuf.name}...`);
-        const table = parseDbfBuffer(params.invoiceBuf.buffer, params.invoiceBuf.name);
+      if (invP && invP.mode === 'incremental' && invP.headerBuffer && invP.tailBuffer) {
+        setSyncProgressMsg(`Reading new sales from ${invP.name}...`);
+        const tailTable = parseDbfTailBuffer({
+          headerBuffer: invP.headerBuffer,
+          tailBuffer: invP.tailBuffer,
+          fileName: invP.name,
+          startRecordIndex: invP.startRecordIndex ?? 0,
+          firstRecordFingerprint: invP.firstRecordFingerprint ?? '',
+          prevLastRecordFingerprint: invMeta.watermark?.lastRecordFingerprint,
+        });
+        updatedInvMap = autoMapInvoiceFields(tailTable.columns, updatedInvMap);
+        const deltaSales = normalizeSales(
+          tailTable,
+          updatedInvMap,
+          productLookup,
+          invP.startRecordIndex ?? sales.length
+        );
+        nextSales = deltaSales.length > 0 ? sales.concat(deltaSales) : sales;
+        addedSalesCount = deltaSales.length;
+        // Clear full raw table cache if it was stale so remapping knows to resync cleanly
+        if (rawTablesRef.current.invoice) {
+          rawTablesRef.current.invoice = {
+            ...rawTablesRef.current.invoice,
+            rows: rawTablesRef.current.invoice.rows.concat(tailTable.rows),
+            deletedSkipped: rawTablesRef.current.invoice.deletedSkipped + tailTable.deletedSkipped,
+          };
+        }
+        invMeta = {
+          name: invP.name,
+          modifiedTime: invP.modifiedTime,
+          size: invP.size,
+          rowCount: nextSales.length,
+          columns: tailTable.columns,
+          ...(tailTable.watermark ? { watermark: tailTable.watermark } : {}),
+        };
+        invModeUsed = 'incremental';
+      } else if (invP && invP.mode === 'full' && invP.buffer) {
+        setSyncProgressMsg(`Parsing full ${invP.name}...`);
+        const table = parseDbfBuffer(invP.buffer, invP.name);
         rawTablesRef.current.invoice = table;
         updatedInvMap = autoMapInvoiceFields(table.columns, updatedInvMap);
-        nextSales = normalizeSales(table, updatedInvMap, productLookup);
+        nextSales = normalizeSales(table, updatedInvMap, productLookup, 0);
         invMeta = {
-          name: params.invoiceBuf.name,
-          modifiedTime: params.invoiceBuf.modifiedTime,
-          size: params.invoiceBuf.buffer.byteLength,
+          name: invP.name,
+          modifiedTime: invP.modifiedTime,
+          size: invP.size,
           rowCount: nextSales.length,
           columns: table.columns,
+          ...(table.watermark ? { watermark: table.watermark } : {}),
         };
+        invModeUsed = 'full';
       }
 
-      if (params.poHiBuf) {
-        setSyncProgressMsg(`Parsing ${params.poHiBuf.name}...`);
-        const table = parseDbfBuffer(params.poHiBuf.buffer, params.poHiBuf.name);
+      if (poP && poP.mode === 'incremental' && poP.headerBuffer && poP.tailBuffer) {
+        setSyncProgressMsg(`Reading new purchase orders from ${poP.name}...`);
+        const tailTable = parseDbfTailBuffer({
+          headerBuffer: poP.headerBuffer,
+          tailBuffer: poP.tailBuffer,
+          fileName: poP.name,
+          startRecordIndex: poP.startRecordIndex ?? 0,
+          firstRecordFingerprint: poP.firstRecordFingerprint ?? '',
+          prevLastRecordFingerprint: poMeta.watermark?.lastRecordFingerprint,
+        });
+        updatedPoMap = autoMapPoHiFields(tailTable.columns, updatedPoMap);
+        const deltaMovements = normalizeMovements(
+          tailTable,
+          updatedPoMap,
+          productLookup,
+          poP.startRecordIndex ?? movements.length
+        );
+        nextMovements = deltaMovements.length > 0 ? movements.concat(deltaMovements) : movements;
+        addedMovementsCount = deltaMovements.length;
+        if (rawTablesRef.current.poHi) {
+          rawTablesRef.current.poHi = {
+            ...rawTablesRef.current.poHi,
+            rows: rawTablesRef.current.poHi.rows.concat(tailTable.rows),
+            deletedSkipped: rawTablesRef.current.poHi.deletedSkipped + tailTable.deletedSkipped,
+          };
+        }
+        poMeta = {
+          name: poP.name,
+          modifiedTime: poP.modifiedTime,
+          size: poP.size,
+          rowCount: nextMovements.length,
+          columns: tailTable.columns,
+          ...(tailTable.watermark ? { watermark: tailTable.watermark } : {}),
+        };
+        poModeUsed = 'incremental';
+      } else if (poP && poP.mode === 'full' && poP.buffer) {
+        setSyncProgressMsg(`Parsing full ${poP.name}...`);
+        const table = parseDbfBuffer(poP.buffer, poP.name);
         rawTablesRef.current.poHi = table;
         updatedPoMap = autoMapPoHiFields(table.columns, updatedPoMap);
-        nextMovements = normalizeMovements(table, updatedPoMap, productLookup);
+        nextMovements = normalizeMovements(table, updatedPoMap, productLookup, 0);
         poMeta = {
-          name: params.poHiBuf.name,
-          modifiedTime: params.poHiBuf.modifiedTime,
-          size: params.poHiBuf.buffer.byteLength,
+          name: poP.name,
+          modifiedTime: poP.modifiedTime,
+          size: poP.size,
           rowCount: nextMovements.length,
           columns: table.columns,
+          ...(table.watermark ? { watermark: table.watermark } : {}),
         };
+        poModeUsed = 'full';
       }
 
-      setSyncProgressMsg('Saving normalized snapshot to local browser storage...');
+      setSyncProgressMsg('Saving updated snapshot to local storage...');
 
       // When fresh product.dbf is synced, let synced on-hand quantities take over
       // while preserving all other user customizations (case size, liquor type, category, etc.)
       let nextProductOverrides = params.prefsSnapshot.productOverrides;
-      if (params.productBuf && Object.keys(nextProductOverrides).length > 0) {
+      if (prodChanged && Object.keys(nextProductOverrides).length > 0) {
         const refreshedOverrides: Record<string, ProductOverride> = {};
         for (const [k, ov] of Object.entries(nextProductOverrides)) {
           if (ov.onHand === undefined) {
@@ -387,11 +489,11 @@ function WorkspaceApp() {
       });
 
       setSnapshot(savedSnapshot);
-      setProducts(nextProducts);
-      setSales(nextSales);
-      setMovements(nextMovements);
+      if (prodChanged) setProducts(nextProducts);
+      if (invChanged) setSales(nextSales);
+      if (poChanged) setMovements(nextMovements);
 
-      if (params.productBuf && nextProducts.length > 0) {
+      if (prodChanged && nextProducts.length > 0) {
         const syncDateIso = (prodMeta.modifiedTime || new Date().toISOString()).slice(0, 10);
         const { next: nextHistory, changed } = mergeTrackedCostUpdates(
           costHistory,
@@ -411,13 +513,35 @@ function WorkspaceApp() {
       }
 
       const durationMs = Math.round(performance.now() - startTime);
-      const parsedCount = [params.productBuf, params.invoiceBuf, params.poHiBuf].filter(Boolean).length;
-      const summaryMsg = `Synced ${parsedCount} DBF file(s): ${nextProducts.length} products, ${nextSales.length} sales lines, ${nextMovements.length} PO/outflow rows.`;
+      const presentCount = [prodP, invP, poP].filter(Boolean).length;
+      const parts: string[] = [];
+      if (prodChanged) {
+        parts.push(`${nextProducts.length.toLocaleString()} products`);
+      }
+      if (invModeUsed === 'incremental' && addedSalesCount !== null) {
+        parts.push(
+          `+${addedSalesCount.toLocaleString()} new sales (${nextSales.length.toLocaleString()} total)`
+        );
+      } else if (invModeUsed === 'full') {
+        parts.push(`${nextSales.length.toLocaleString()} sales (full)`);
+      }
+      if (poModeUsed === 'incremental' && addedMovementsCount !== null) {
+        parts.push(
+          `+${addedMovementsCount.toLocaleString()} new PO rows (${nextMovements.length.toLocaleString()} total)`
+        );
+      } else if (poModeUsed === 'full') {
+        parts.push(`${nextMovements.length.toLocaleString()} PO rows (full)`);
+      }
+
+      const summaryMsg =
+        parts.length > 0
+          ? `Synced: ${parts.join(', ')}.`
+          : `Synced ${presentCount} DBF file(s): ${nextProducts.length} products, ${nextSales.length} sales lines, ${nextMovements.length} PO rows.`;
 
       const logs = appendLocalSyncLog({
         uid,
         trigger: params.trigger,
-        status: parsedCount === 3 ? 'success' : 'partial',
+        status: presentCount === 3 ? 'success' : 'partial',
         folderName: params.folderName || 'Local Import',
         productRows: nextProducts.length,
         invoiceRows: nextSales.length,
@@ -432,12 +556,14 @@ function WorkspaceApp() {
     [products, sales, movements, snapshot, costHistory, persistPreferences, showToast]
   );
 
-  // Sync from linked local folder (Windows Desktop native folder or browser File System Access folder)
+  // Sync from linked local folder (Windows Desktop native folder or browser File System Access folder).
+  // Incrementally reads only newly appended sales (invoice.dbf) and PO (po_hi.dbf) rows unless forceFull is true.
   const syncFromLocalFolder = useCallback(
     async (
       trigger: 'drive_manual' | 'drive_auto' = 'drive_manual',
       overrideFolderPath?: string,
-      onlyIfModified = false
+      onlyIfModified = false,
+      forceFull = false
     ) => {
       const targetDesktopPath = overrideFolderPath ?? activePrefs.driveFolderId;
 
@@ -455,14 +581,34 @@ function WorkspaceApp() {
 
       setIsSyncing(true);
       setSyncBannerError(null);
-      setSyncProgressMsg('Scanning local folder for DBF files...');
+      setSyncProgressMsg(
+        forceFull
+          ? 'Scanning local folder for full DBF resync...'
+          : 'Checking local folder for new sales, POs, and product updates...'
+      );
 
       try {
         let folderId = targetDesktopPath;
         let folderName = activePrefs.driveFolderName || 'Local Folder';
-        let productBuf: { buffer: ArrayBuffer; name: string; modifiedTime: string } | undefined;
-        let invoiceBuf: { buffer: ArrayBuffer; name: string; modifiedTime: string } | undefined;
-        let poHiBuf: { buffer: ArrayBuffer; name: string; modifiedTime: string } | undefined;
+        let productPayload: LocalDbfIncrementalPayload | undefined;
+        let invoicePayload: LocalDbfIncrementalPayload | undefined;
+        let poHiPayload: LocalDbfIncrementalPayload | undefined;
+
+        const buildHintsForFolder = (resolvedFolderId: string): DbfIncrementalReadHints => {
+          const sameFolder =
+            !forceFull &&
+            Boolean(snapshot) &&
+            (!snapshot!.folderId || snapshot!.folderId === resolvedFolderId);
+          if (!sameFolder || !snapshot) {
+            return { forceFull: true };
+          }
+          return {
+            forceFull: false,
+            product: products.length > 0 ? snapshot.productFileMeta : undefined,
+            invoice: sales.length > 0 ? snapshot.invoiceFileMeta : undefined,
+            poHi: movements.length > 0 ? snapshot.poHiFileMeta : undefined,
+          };
+        };
 
         if (desktopMode) {
           const scan = await scanDesktopFolder(targetDesktopPath);
@@ -470,7 +616,9 @@ function WorkspaceApp() {
           folderId = scan.folderPath;
           folderName = scan.folderName;
 
-          if (onlyIfModified && snapshot) {
+          const hints = buildHintsForFolder(folderId);
+
+          if (onlyIfModified && !forceFull && snapshot && !hints.forceFull) {
             const findMeta = (exact: string[], fallback?: string) => {
               for (const e of exact) {
                 const hit = scan.dbfFiles.find((f) => f.name.toLowerCase() === e);
@@ -487,52 +635,50 @@ function WorkspaceApp() {
               findMeta([], 'pohi');
             const sameFile = (
               info: LocalDbfFileInfo | undefined,
-              meta: DbfFileMeta
-            ) => !info || (info.modifiedTime === meta.modifiedTime && info.size === meta.size);
+              meta: DbfFileMeta | undefined
+            ) => !info || (Boolean(meta) && info.modifiedTime === meta!.modifiedTime && info.size === meta!.size);
 
             if (
-              sameFile(pInfo, snapshot.productFileMeta) &&
-              sameFile(iInfo, snapshot.invoiceFileMeta) &&
-              sameFile(mInfo, snapshot.poHiFileMeta)
+              sameFile(pInfo, hints.product) &&
+              sameFile(iInfo, hints.invoice) &&
+              sameFile(mInfo, hints.poHi)
             ) {
               return;
             }
           }
 
-          setSyncProgressMsg(`Reading DBF files from ${scan.folderName}...`);
-          const read = await readDesktopDbfFiles(targetDesktopPath);
-          productBuf = read.product;
-          invoiceBuf = read.invoice;
-          poHiBuf = read.poHi;
+          setSyncProgressMsg(
+            forceFull
+              ? `Reading all DBF files from ${scan.folderName}...`
+              : `Checking for new sales & POs in ${scan.folderName}...`
+          );
+          const read = await readDesktopDbfFilesIncremental(targetDesktopPath, hints);
+          productPayload = read.product;
+          invoicePayload = read.invoice;
+          poHiPayload = read.poHi;
         } else if (browserFolderRef.current) {
-          setSyncProgressMsg(`Reading DBF files from "${browserFolderRef.current.name}"...`);
-          const { result, dbfFiles } = await readBrowserFolderDbfs(browserFolderRef.current);
+          const browserFolderId = browserFolderRef.current.name;
+          const hints = buildHintsForFolder(browserFolderId);
+
+          setSyncProgressMsg(
+            forceFull
+              ? `Reading all DBF files from "${browserFolderId}"...`
+              : `Checking for new sales & POs in "${browserFolderId}"...`
+          );
+          const { result, dbfFiles } = await readBrowserFolderDbfsIncremental(
+            browserFolderRef.current,
+            hints
+          );
           setFolderDbfPreview(dbfFiles);
           folderId = result.folderPath;
           folderName = result.folderName;
 
-          if (onlyIfModified && snapshot) {
-            const samePayload = (
-              payload: { modifiedTime: string; size: number } | undefined,
-              meta: DbfFileMeta
-            ) =>
-              !payload ||
-              (payload.modifiedTime === meta.modifiedTime && payload.size === meta.size);
-            if (
-              samePayload(result.product, snapshot.productFileMeta) &&
-              samePayload(result.invoice, snapshot.invoiceFileMeta) &&
-              samePayload(result.poHi, snapshot.poHiFileMeta)
-            ) {
-              return;
-            }
-          }
-
-          productBuf = result.product;
-          invoiceBuf = result.invoice;
-          poHiBuf = result.poHi;
+          productPayload = result.product;
+          invoicePayload = result.invoice;
+          poHiPayload = result.poHi;
         }
 
-        if (!productBuf && !invoiceBuf && !poHiBuf) {
+        if (!productPayload && !invoicePayload && !poHiPayload) {
           throw new Error(
             `No product.dbf, invoice.dbf, or po_hi.dbf files were found inside "${folderName}".`
           );
@@ -542,14 +688,15 @@ function WorkspaceApp() {
           trigger,
           folderId,
           folderName,
-          productBuf,
-          invoiceBuf,
-          poHiBuf,
+          productPayload,
+          invoicePayload,
+          poHiPayload,
           prefsSnapshot: {
             ...activePrefs,
             driveFolderId: folderId,
             driveFolderName: folderName,
           },
+          silentIfUnchanged: onlyIfModified,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Local folder sync failed.';
@@ -571,7 +718,17 @@ function WorkspaceApp() {
         setSyncProgressMsg(null);
       }
     },
-    [desktopMode, activePrefs, snapshot, processAndPersistTables, showToast, openSettingsTab]
+    [
+      desktopMode,
+      activePrefs,
+      snapshot,
+      products.length,
+      sales.length,
+      movements.length,
+      processAndPersistTables,
+      showToast,
+      openSettingsTab,
+    ]
   );
 
   const handleChooseLocalFolder = useCallback(async () => {
@@ -643,27 +800,30 @@ function WorkspaceApp() {
         throw new Error('Please choose product.dbf, invoice.dbf, or po_hi.dbf files.');
       }
 
-      const [productBuf, invoiceBuf, poHiBuf] = await Promise.all([
+      const [productPayload, invoicePayload, poHiPayload] = await Promise.all([
         pFile
-          ? pFile.arrayBuffer().then((buffer) => ({
-              buffer,
-              name: pFile.name,
-              modifiedTime: new Date(pFile.lastModified).toISOString(),
-            }))
+          ? readBrowserFileIncremental(
+              pFile,
+              products.length > 0 ? snapshot?.productFileMeta : undefined,
+              false,
+              false
+            )
           : Promise.resolve(undefined),
         iFile
-          ? iFile.arrayBuffer().then((buffer) => ({
-              buffer,
-              name: iFile.name,
-              modifiedTime: new Date(iFile.lastModified).toISOString(),
-            }))
+          ? readBrowserFileIncremental(
+              iFile,
+              sales.length > 0 ? snapshot?.invoiceFileMeta : undefined,
+              true,
+              false
+            )
           : Promise.resolve(undefined),
         mFile
-          ? mFile.arrayBuffer().then((buffer) => ({
-              buffer,
-              name: mFile.name,
-              modifiedTime: new Date(mFile.lastModified).toISOString(),
-            }))
+          ? readBrowserFileIncremental(
+              mFile,
+              movements.length > 0 ? snapshot?.poHiFileMeta : undefined,
+              true,
+              false
+            )
           : Promise.resolve(undefined),
       ]);
 
@@ -671,9 +831,9 @@ function WorkspaceApp() {
         trigger: 'local_upload',
         folderId: activePrefs.driveFolderId,
         folderName: activePrefs.driveFolderName || 'Local Upload',
-        productBuf,
-        invoiceBuf,
-        poHiBuf,
+        productPayload,
+        invoicePayload,
+        poHiPayload,
         prefsSnapshot: activePrefs,
       });
     } catch (err) {
@@ -1338,6 +1498,26 @@ function WorkspaceApp() {
       setSales(nextSales);
       showToast('Column mappings saved and disabled DBF fields cleared.');
     } else {
+      // Clear saved incremental watermarks so next sync re-parses cleanly with the updated column mapping
+      if (snapshot) {
+        const stripWm = (m: DbfFileMeta): DbfFileMeta => {
+          const { watermark: _wm, ...rest } = m;
+          return { ...rest, modifiedTime: '', size: 0 };
+        };
+        const updatedSnapshot = await saveLocalDataset({
+          uid: LOCAL_WORKSPACE_ID,
+          trigger: snapshot.syncTrigger,
+          folderId: nextPrefs.driveFolderId,
+          folderName: nextPrefs.driveFolderName || 'Remapped Dataset',
+          productFileMeta: stripWm(snapshot.productFileMeta),
+          invoiceFileMeta: stripWm(snapshot.invoiceFileMeta),
+          poHiFileMeta: stripWm(snapshot.poHiFileMeta),
+          products,
+          sales,
+          movements,
+        });
+        setSnapshot(updatedSnapshot);
+      }
       showToast('Column mappings saved. Click Sync Now to re-parse files with new mappings.');
     }
   };
@@ -1686,6 +1866,7 @@ function WorkspaceApp() {
               syncProgressMsg={syncProgressMsg}
               onChooseLocalFolder={handleChooseLocalFolder}
               onSyncNow={() => syncFromLocalFolder('drive_manual')}
+              onFullResync={() => syncFromLocalFolder('drive_manual', undefined, false, true)}
               onUploadLocalDbfs={handleUploadLocalDbfs}
               onRemapColumns={handleRemapColumns}
               preferences={activePrefs}

@@ -1,3 +1,6 @@
+import type { DbfFileMeta } from '../types/inventory';
+import { tryExtractIncrementalTailFromBuffer, uint8ArrayToBase64 } from './dbfParser';
+
 export interface LocalDbfFileInfo {
   name: string;
   size: number;
@@ -9,6 +12,25 @@ export interface LocalDbfPayload {
   size: number;
   modifiedTime: string;
   buffer: ArrayBuffer;
+}
+
+export interface LocalDbfIncrementalPayload {
+  mode: 'unchanged' | 'incremental' | 'full';
+  name: string;
+  size: number;
+  modifiedTime: string;
+  buffer?: ArrayBuffer;
+  headerBuffer?: ArrayBuffer;
+  tailBuffer?: ArrayBuffer;
+  startRecordIndex?: number;
+  firstRecordFingerprint?: string;
+}
+
+export interface DbfIncrementalReadHints {
+  forceFull?: boolean;
+  product?: DbfFileMeta;
+  invoice?: DbfFileMeta;
+  poHi?: DbfFileMeta;
 }
 
 export interface LocalFolderScanResult {
@@ -23,6 +45,14 @@ export interface LocalFolderReadResult {
   product?: LocalDbfPayload;
   invoice?: LocalDbfPayload;
   poHi?: LocalDbfPayload;
+}
+
+export interface LocalFolderIncrementalReadResult {
+  folderPath: string;
+  folderName: string;
+  product?: LocalDbfIncrementalPayload;
+  invoice?: LocalDbfIncrementalPayload;
+  poHi?: LocalDbfIncrementalPayload;
 }
 
 interface DesktopDbfBytes {
@@ -45,6 +75,26 @@ interface TauriDbfReadResult {
   product: TauriDbfPayloadB64 | null;
   invoice: TauriDbfPayloadB64 | null;
   poHi: TauriDbfPayloadB64 | null;
+}
+
+interface TauriIncrementalDbfPayloadB64 {
+  mode: 'unchanged' | 'incremental' | 'full';
+  name: string;
+  size: number;
+  modifiedTime: string;
+  bytesBase64: string | null;
+  headerBytesBase64: string | null;
+  tailBytesBase64: string | null;
+  startRecordIndex: number | null;
+  firstRecordFingerprint: string | null;
+}
+
+interface TauriIncrementalDbfReadResult {
+  folderPath: string;
+  folderName: string;
+  product: TauriIncrementalDbfPayloadB64 | null;
+  invoice: TauriIncrementalDbfPayloadB64 | null;
+  poHi: TauriIncrementalDbfPayloadB64 | null;
 }
 
 export interface DesktopAppInfo {
@@ -284,6 +334,312 @@ function matchNamedFile<T extends { name: string }>(
     return files.find((f) => f.name.toLowerCase().includes(partialFallback));
   }
   return undefined;
+}
+
+function buildRustHint(meta?: DbfFileMeta) {
+  if (!meta || !meta.name) return null;
+  const wm = meta.watermark;
+  return {
+    name: meta.name,
+    size: meta.size,
+    modifiedTime: meta.modifiedTime,
+    headerLength: wm?.headerLength ?? null,
+    recordLength: wm?.recordLength ?? null,
+    rawRecordCount: wm?.rawRecordCount ?? null,
+    firstRecordFingerprint: wm?.firstRecordFingerprint ?? null,
+    lastRecordFingerprint: wm?.lastRecordFingerprint ?? null,
+  };
+}
+
+function convertFullToIncrementalPayload(
+  payload: LocalDbfPayload | undefined,
+  prevMeta: DbfFileMeta | undefined,
+  allowTail: boolean,
+  forceFull: boolean
+): LocalDbfIncrementalPayload | undefined {
+  if (!payload) return undefined;
+  if (
+    !forceFull &&
+    prevMeta &&
+    prevMeta.name &&
+    prevMeta.name.toLowerCase() === payload.name.toLowerCase()
+  ) {
+    if (prevMeta.size === payload.size && prevMeta.modifiedTime === payload.modifiedTime) {
+      return {
+        mode: 'unchanged',
+        name: payload.name,
+        size: payload.size,
+        modifiedTime: payload.modifiedTime,
+      };
+    }
+    if (allowTail && prevMeta.watermark) {
+      const extracted = tryExtractIncrementalTailFromBuffer(
+        payload.buffer,
+        payload.name,
+        prevMeta.watermark
+      );
+      if (extracted.mode === 'unchanged') {
+        return {
+          mode: 'unchanged',
+          name: payload.name,
+          size: payload.size,
+          modifiedTime: payload.modifiedTime,
+        };
+      }
+      if (extracted.mode === 'incremental') {
+        return {
+          mode: 'incremental',
+          name: payload.name,
+          size: payload.size,
+          modifiedTime: payload.modifiedTime,
+          headerBuffer: extracted.headerBuffer,
+          tailBuffer: extracted.tailBuffer,
+          startRecordIndex: extracted.startRecordIndex,
+          firstRecordFingerprint: extracted.firstRecordFingerprint,
+        };
+      }
+    }
+  }
+  return {
+    mode: 'full',
+    name: payload.name,
+    size: payload.size,
+    modifiedTime: payload.modifiedTime,
+    buffer: payload.buffer,
+  };
+}
+
+export async function readDesktopDbfFilesIncremental(
+  folderPath: string,
+  hints: DbfIncrementalReadHints
+): Promise<LocalFolderIncrementalReadResult> {
+  const forceFull = Boolean(hints.forceFull);
+
+  if (isTauriApp()) {
+    try {
+      const raw = await tauriInvoke<TauriIncrementalDbfReadResult>(
+        'read_dbf_files_incremental',
+        {
+          folderPath,
+          hints: {
+            forceFull,
+            product: buildRustHint(hints.product),
+            invoice: buildRustHint(hints.invoice),
+            poHi: buildRustHint(hints.poHi),
+          },
+        }
+      );
+
+      const wrap = (
+        item: TauriIncrementalDbfPayloadB64 | null
+      ): LocalDbfIncrementalPayload | undefined => {
+        if (!item) return undefined;
+        if (item.mode === 'unchanged') {
+          return {
+            mode: 'unchanged',
+            name: item.name,
+            size: item.size,
+            modifiedTime: item.modifiedTime,
+          };
+        }
+        if (
+          item.mode === 'incremental' &&
+          item.headerBytesBase64 &&
+          item.tailBytesBase64 &&
+          item.startRecordIndex !== null &&
+          item.firstRecordFingerprint
+        ) {
+          return {
+            mode: 'incremental',
+            name: item.name,
+            size: item.size,
+            modifiedTime: item.modifiedTime,
+            headerBuffer: bytesToArrayBuffer(base64ToUint8Array(item.headerBytesBase64)),
+            tailBuffer: bytesToArrayBuffer(base64ToUint8Array(item.tailBytesBase64)),
+            startRecordIndex: item.startRecordIndex,
+            firstRecordFingerprint: item.firstRecordFingerprint,
+          };
+        }
+        return {
+          mode: 'full',
+          name: item.name,
+          size: item.size,
+          modifiedTime: item.modifiedTime,
+          buffer: item.bytesBase64
+            ? bytesToArrayBuffer(base64ToUint8Array(item.bytesBase64))
+            : new ArrayBuffer(0),
+        };
+      };
+
+      return {
+        folderPath: raw.folderPath,
+        folderName: raw.folderName,
+        product: wrap(raw.product),
+        invoice: wrap(raw.invoice),
+        poHi: wrap(raw.poHi),
+      };
+    } catch {
+      // Fallback for older Tauri desktop shells without read_dbf_files_incremental:
+      // read full files then extract only the appended tail in JS before parsing.
+    }
+  }
+
+  const full = await readDesktopDbfFiles(folderPath);
+  return {
+    folderPath: full.folderPath,
+    folderName: full.folderName,
+    product: convertFullToIncrementalPayload(full.product, hints.product, false, forceFull),
+    invoice: convertFullToIncrementalPayload(full.invoice, hints.invoice, true, forceFull),
+    poHi: convertFullToIncrementalPayload(full.poHi, hints.poHi, true, forceFull),
+  };
+}
+
+/**
+ * Reads a browser File incrementally using File.slice() so only the DBF header + newly
+ * appended tail bytes are loaded from disk whenever the file is a pure append.
+ */
+export async function readBrowserFileIncremental(
+  file: File,
+  prevMeta: DbfFileMeta | undefined,
+  allowTail: boolean,
+  forceFull = false
+): Promise<LocalDbfIncrementalPayload> {
+  const modifiedTime = new Date(file.lastModified).toISOString();
+  const sameFileName =
+    Boolean(prevMeta?.name) && prevMeta!.name.toLowerCase() === file.name.toLowerCase();
+
+  if (!forceFull && sameFileName && prevMeta) {
+    if (prevMeta.size === file.size && prevMeta.modifiedTime === modifiedTime) {
+      return {
+        mode: 'unchanged',
+        name: file.name,
+        size: file.size,
+        modifiedTime,
+      };
+    }
+
+    const wm = prevMeta.watermark;
+    if (allowTail && wm && wm.rawRecordCount >= 1 && file.size >= 34) {
+      try {
+        const hdr32Buf = await file.slice(0, 32).arrayBuffer();
+        const hdrView = new DataView(hdr32Buf);
+        const recordCount = hdrView.getUint32(4, true);
+        const headerLength = hdrView.getUint16(8, true);
+        const recordLength = hdrView.getUint16(10, true);
+
+        if (
+          headerLength === wm.headerLength &&
+          recordLength === wm.recordLength &&
+          headerLength <= file.size
+        ) {
+          const maxRecordsAvailable = Math.floor((file.size - headerLength) / recordLength);
+          const safeRecordCount = Math.min(recordCount, maxRecordsAvailable);
+
+          if (safeRecordCount >= wm.rawRecordCount) {
+            const firstOffset = headerLength;
+            const prevLastOffset = headerLength + (wm.rawRecordCount - 1) * recordLength;
+
+            const [firstRecBuf, prevLastRecBuf] = await Promise.all([
+              file.slice(firstOffset, firstOffset + recordLength).arrayBuffer(),
+              file.slice(prevLastOffset, prevLastOffset + recordLength).arrayBuffer(),
+            ]);
+
+            const firstFp = uint8ArrayToBase64(new Uint8Array(firstRecBuf));
+            const prevLastFp = uint8ArrayToBase64(new Uint8Array(prevLastRecBuf));
+
+            if (firstFp === wm.firstRecordFingerprint && prevLastFp === wm.lastRecordFingerprint) {
+              if (safeRecordCount === wm.rawRecordCount) {
+                return {
+                  mode: 'unchanged',
+                  name: file.name,
+                  size: file.size,
+                  modifiedTime,
+                };
+              }
+
+              const tailStart = headerLength + wm.rawRecordCount * recordLength;
+              const tailEnd = headerLength + safeRecordCount * recordLength;
+              const [headerBuffer, tailBuffer] = await Promise.all([
+                file.slice(0, headerLength).arrayBuffer(),
+                file.slice(tailStart, tailEnd).arrayBuffer(),
+              ]);
+
+              return {
+                mode: 'incremental',
+                name: file.name,
+                size: file.size,
+                modifiedTime,
+                headerBuffer,
+                tailBuffer,
+                startRecordIndex: wm.rawRecordCount,
+                firstRecordFingerprint: wm.firstRecordFingerprint,
+              };
+            }
+          }
+        }
+      } catch {
+        // Fall through cleanly to full read if slice verification fails
+      }
+    }
+  }
+
+  return {
+    mode: 'full',
+    name: file.name,
+    size: file.size,
+    modifiedTime,
+    buffer: await file.arrayBuffer(),
+  };
+}
+
+export async function readBrowserFolderDbfsIncremental(
+  dirHandle: BrowserFolderHandle,
+  hints: DbfIncrementalReadHints
+): Promise<{ result: LocalFolderIncrementalReadResult; dbfFiles: LocalDbfFileInfo[] }> {
+  const files: File[] = [];
+  for await (const [, handle] of dirHandle.entries()) {
+    if (handle.kind === 'file' && handle.getFile) {
+      const file = await handle.getFile();
+      if (file.name.toLowerCase().endsWith('.dbf')) {
+        files.push(file);
+      }
+    }
+  }
+  files.sort((a, b) => b.lastModified - a.lastModified);
+
+  const productFile = matchNamedFile(files, ['product.dbf', 'products.dbf'], 'product');
+  const invoiceFile = matchNamedFile(files, ['invoice.dbf', 'invoices.dbf'], 'invoice');
+  const poHiFile =
+    matchNamedFile(files, ['po_hi.dbf', 'pohi.dbf', 'po-hi.dbf'], 'po_hi') ??
+    matchNamedFile(files, [], 'pohi');
+
+  const forceFull = Boolean(hints.forceFull);
+  const [product, invoice, poHi] = await Promise.all([
+    productFile
+      ? readBrowserFileIncremental(productFile, hints.product, false, forceFull)
+      : Promise.resolve(undefined),
+    invoiceFile
+      ? readBrowserFileIncremental(invoiceFile, hints.invoice, true, forceFull)
+      : Promise.resolve(undefined),
+    poHiFile
+      ? readBrowserFileIncremental(poHiFile, hints.poHi, true, forceFull)
+      : Promise.resolve(undefined),
+  ]);
+
+  return {
+    result: {
+      folderPath: dirHandle.name,
+      folderName: dirHandle.name,
+      product,
+      invoice,
+      poHi,
+    },
+    dbfFiles: files.map((f) => ({
+      name: f.name,
+      size: f.size,
+      modifiedTime: new Date(f.lastModified).toISOString(),
+    })),
+  };
 }
 
 export async function readBrowserFolderDbfs(

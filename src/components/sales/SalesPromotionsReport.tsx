@@ -111,6 +111,7 @@ export function SalesPromotionsReport({
   const [subView, setSubView] = useState<'deals' | 'vendors'>('deals');
   const [statusFilter, setStatusFilter] = useState<'all' | DealStatus>('all');
   const [originFilter, setOriginFilter] = useState<'all' | 'auto' | 'manual'>('all');
+  const [lastPoOnly, setLastPoOnly] = useState(false);
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<PromoSortField>('startDate');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -157,6 +158,7 @@ export function SalesPromotionsReport({
     const list = deals.filter((d) => {
       if (statusFilter !== 'all' && d.status !== statusFilter) return false;
       if (originFilter !== 'all' && d.origin !== originFilter) return false;
+      if (lastPoOnly && !d.isLastPo) return false;
       if (!q) return true;
       return `${d.sku} ${d.productName} ${d.name} ${d.vendor} ${d.poNo} ${d.liquorType} ${d.category}`
         .toLowerCase()
@@ -197,7 +199,7 @@ export function SalesPromotionsReport({
       }
       return cmp !== 0 ? cmp * dir : b.startDate.localeCompare(a.startDate);
     });
-  }, [deals, statusFilter, originFilter, search, sortBy, sortDir]);
+  }, [deals, statusFilter, originFilter, lastPoOnly, search, sortBy, sortDir]);
 
   const filteredVendors = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -487,6 +489,21 @@ export function SalesPromotionsReport({
                   ))}
                 </div>
               )}
+
+              {subView === 'deals' && (
+                <button
+                  type="button"
+                  aria-pressed={lastPoOnly}
+                  onClick={() => setLastPoOnly((prev) => !prev)}
+                  className={`px-3 py-1.5 text-xs rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    lastPoOnly
+                      ? 'bg-blue-50 text-blue-800 border-blue-300 font-semibold'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 font-medium'
+                  }`}
+                >
+                  Last PO Only ({summary.lastPoCount})
+                </button>
+              )}
             </div>
 
             {/* Right Controls: Sensitivity + Primary Action */}
@@ -688,6 +705,9 @@ export function SalesPromotionsReport({
                             <span className="font-mono">{deal.sku}</span>
                             <span> · {deal.vendor}</span>
                             {deal.poNo ? <span className="font-mono"> · PO {deal.poNo}</span> : null}
+                            {deal.isLastPo ? (
+                              <span className="text-blue-700 font-medium"> · Last PO</span>
+                            ) : null}
                             {deal.origin === 'manual' ? ' · Saved' : ''}
                           </p>
                         </td>

@@ -202,12 +202,21 @@ export interface PoHiFieldMapping {
   note: string;
 }
 
+export interface DbfIncrementalWatermark {
+  headerLength: number;
+  recordLength: number;
+  rawRecordCount: number;
+  firstRecordFingerprint: string;
+  lastRecordFingerprint: string;
+}
+
 export interface DbfFileMeta {
   name: string;
   modifiedTime: string;
   size: number;
   rowCount: number;
   columns: string[];
+  watermark?: DbfIncrementalWatermark;
 }
 
 export interface UserPreferences {
