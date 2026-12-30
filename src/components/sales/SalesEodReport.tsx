@@ -184,6 +184,69 @@ export function SalesEodReport({
     return report.clerks.filter((c) => c.clerk.toLowerCase().includes(q));
   }, [report, search]);
 
+  const productTotals = useMemo(() => {
+    let dayUnits = 0;
+    let nightUnits = 0;
+    let totalUnits = 0;
+    let revenue = 0;
+    let cogs = 0;
+    for (const r of filteredProducts) {
+      dayUnits += r.dayUnits;
+      nightUnits += r.nightUnits;
+      totalUnits += r.totalUnits;
+      revenue += r.revenue;
+      cogs += r.cogs;
+    }
+    const grossProfit = revenue - cogs;
+    const marginPct = revenue > 0 ? (grossProfit / revenue) * 100 : 0;
+    return { dayUnits, nightUnits, totalUnits, revenue, cogs, grossProfit, marginPct };
+  }, [filteredProducts]);
+
+  const categoryTotals = useMemo(() => {
+    let skuCount = 0;
+    let units = 0;
+    let revenue = 0;
+    let cogs = 0;
+    for (const r of filteredCategories) {
+      skuCount += r.skuCount;
+      units += r.units;
+      revenue += r.revenue;
+      cogs += r.cogs;
+    }
+    const grossProfit = revenue - cogs;
+    const marginPct = revenue > 0 ? (grossProfit / revenue) * 100 : 0;
+    return { skuCount, units, revenue, cogs, grossProfit, marginPct };
+  }, [filteredCategories]);
+
+  const clerkTotals = useMemo(() => {
+    let invoiceCount = 0;
+    let units = 0;
+    let revenue = 0;
+    let cogs = 0;
+    for (const r of filteredClerks) {
+      invoiceCount += r.invoiceCount;
+      units += r.units;
+      revenue += r.revenue;
+      cogs += r.cogs;
+    }
+    const grossProfit = revenue - cogs;
+    const avgTicket = invoiceCount > 0 ? revenue / invoiceCount : 0;
+    return { invoiceCount, units, revenue, cogs, grossProfit, avgTicket };
+  }, [filteredClerks]);
+
+  const invoiceTotals = useMemo(() => {
+    let units = 0;
+    let revenue = 0;
+    let cogs = 0;
+    for (const r of filteredInvoices) {
+      units += r.units;
+      revenue += r.revenue;
+      cogs += r.cogs;
+    }
+    const grossProfit = revenue - cogs;
+    return { units, revenue, cogs, grossProfit };
+  }, [filteredInvoices]);
+
   if (!report) {
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-10 text-center max-w-xl mx-auto">
@@ -876,6 +939,38 @@ export function SalesEodReport({
                       </tr>
                     ))}
                   </tbody>
+                  <tfoot>
+                    <tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold text-slate-900">
+                      <td className="py-2.5 px-3 whitespace-nowrap" colSpan={3}>
+                        Total ({filteredProducts.length.toLocaleString()}{' '}
+                        {filteredProducts.length === 1 ? 'product' : 'products'})
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-700">
+                        {formatNumber(productTotals.dayUnits, 1)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-indigo-700">
+                        {formatNumber(productTotals.nightUnits, 1)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
+                        {formatNumber(productTotals.totalUnits, 1)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-400">
+                        —
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
+                        {formatCurrency(productTotals.revenue)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                        {formatCurrency(productTotals.cogs)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
+                        {formatCurrency(productTotals.grossProfit)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                        {productTotals.marginPct.toFixed(1)}%
+                      </td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             )}
@@ -957,6 +1052,37 @@ export function SalesEodReport({
                   </tr>
                 ))}
               </tbody>
+              {filteredCategories.length > 0 && (
+                <tfoot>
+                  <tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold text-slate-900">
+                    <td className="py-2.5 px-4">
+                      Total ({filteredCategories.length.toLocaleString()}{' '}
+                      {filteredCategories.length === 1 ? 'category' : 'categories'})
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                      {categoryTotals.skuCount.toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900">
+                      {formatNumber(categoryTotals.units, 1)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900">
+                      {formatCurrency(categoryTotals.revenue)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                      {formatCurrency(categoryTotals.cogs)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700">
+                      {formatCurrency(categoryTotals.grossProfit)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                      {categoryTotals.marginPct.toFixed(1)}%
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500">
+                      100.0%
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         )}
@@ -971,6 +1097,7 @@ export function SalesEodReport({
                   <th className="py-2.5 px-4 text-right">Invoices</th>
                   <th className="py-2.5 px-4 text-right">Units Sold</th>
                   <th className="py-2.5 px-4 text-right">Revenue</th>
+                  <th className="py-2.5 px-4 text-right">COGS</th>
                   <th className="py-2.5 px-4 text-right">Avg Ticket</th>
                   <th className="py-2.5 px-4 text-right">Gross Profit</th>
                   <th className="py-2.5 px-4 text-right">Share</th>
@@ -990,6 +1117,9 @@ export function SalesEodReport({
                       {formatCurrency(c.revenue)}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600">
+                      {formatCurrency(c.cogs)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600">
                       {formatCurrency(c.avgTicket)}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700 font-medium">
@@ -1001,6 +1131,37 @@ export function SalesEodReport({
                   </tr>
                 ))}
               </tbody>
+              {filteredClerks.length > 0 && (
+                <tfoot>
+                  <tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold text-slate-900">
+                    <td className="py-2.5 px-4">
+                      Total ({filteredClerks.length.toLocaleString()}{' '}
+                      {filteredClerks.length === 1 ? 'clerk' : 'clerks'})
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                      {clerkTotals.invoiceCount.toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900">
+                      {formatNumber(clerkTotals.units, 1)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900">
+                      {formatCurrency(clerkTotals.revenue)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                      {formatCurrency(clerkTotals.cogs)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600">
+                      {formatCurrency(clerkTotals.avgTicket)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700">
+                      {formatCurrency(clerkTotals.grossProfit)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500">
+                      100.0%
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         )}
@@ -1019,6 +1180,7 @@ export function SalesEodReport({
                     <th className="py-2.5 px-3">Items Sold</th>
                     <th className="py-2.5 px-3 text-right">Units</th>
                     <th className="py-2.5 px-3 text-right">Revenue</th>
+                    <th className="py-2.5 px-3 text-right">COGS</th>
                     <th className="py-2.5 px-3 text-right">Profit</th>
                   </tr>
                 </thead>
@@ -1053,12 +1215,37 @@ export function SalesEodReport({
                       <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
                         {formatCurrency(inv.revenue)}
                       </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600">
+                        {formatCurrency(inv.cogs)}
+                      </td>
                       <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-700">
                         {formatCurrency(inv.grossProfit)}
                       </td>
                     </tr>
                   ))}
                 </tbody>
+                {filteredInvoices.length > 0 && (
+                  <tfoot>
+                    <tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold text-slate-900">
+                      <td className="py-2.5 px-3" colSpan={5}>
+                        Total ({filteredInvoices.length.toLocaleString()}{' '}
+                        {filteredInvoices.length === 1 ? 'invoice' : 'invoices'})
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
+                        {formatNumber(invoiceTotals.units, 1)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
+                        {formatCurrency(invoiceTotals.revenue)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                        {formatCurrency(invoiceTotals.cogs)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
+                        {formatCurrency(invoiceTotals.grossProfit)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
 
@@ -1094,6 +1281,87 @@ export function SalesEodReport({
             )}
           </>
         )}
+      </div>
+
+      {/* Bottom End of Day Totals Bar */}
+      <div className="bg-white border border-slate-200 rounded-lg p-5">
+        <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 pb-3 border-b border-slate-100">
+          <h3 className="text-sm font-semibold text-slate-900">
+            {search.trim() || localShift !== 'all'
+              ? 'Filtered End of Day Totals'
+              : 'End of Day Totals'}
+          </h3>
+          <span className="text-xs text-slate-500">
+            {search.trim() || localShift !== 'all'
+              ? `Showing totals for active filter · Full EOD matched: ${formatNumber(report.matchedUnits, 1)} qty · ${formatCurrency(report.matchedRevenue)} revenue`
+              : `${report.matchedInvoiceCount.toLocaleString()} matched invoices · ${report.products.length.toLocaleString()} products sold`}
+          </span>
+        </div>
+
+        {(() => {
+          const isFiltered = Boolean(search.trim()) || localShift !== 'all';
+          const qty = isFiltered
+            ? detailTab === 'products'
+              ? productTotals.totalUnits
+              : detailTab === 'categories'
+                ? categoryTotals.units
+                : detailTab === 'clerks'
+                  ? clerkTotals.units
+                  : invoiceTotals.units
+            : report.matchedUnits;
+          const rev = isFiltered
+            ? detailTab === 'products'
+              ? productTotals.revenue
+              : detailTab === 'categories'
+                ? categoryTotals.revenue
+                : detailTab === 'clerks'
+                  ? clerkTotals.revenue
+                  : invoiceTotals.revenue
+            : report.matchedRevenue;
+          const cogs = isFiltered
+            ? detailTab === 'products'
+              ? productTotals.cogs
+              : detailTab === 'categories'
+                ? categoryTotals.cogs
+                : detailTab === 'clerks'
+                  ? clerkTotals.cogs
+                  : invoiceTotals.cogs
+            : report.matchedCogs;
+          const profit = rev - cogs;
+          const margin = rev > 0 ? (profit / rev) * 100 : 0;
+
+          return (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-4">
+              <div>
+                <p className="text-xs font-medium text-slate-500">Total Quantity Sold</p>
+                <p className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+                  {formatNumber(qty, 1)}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-slate-500">Total Revenue</p>
+                <p className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+                  {formatCurrency(rev)}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-slate-500">Total COGS</p>
+                <p className="text-xl font-bold font-mono tabular-nums text-slate-700 mt-1">
+                  {formatCurrency(cogs)}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-slate-500">Total Profit</p>
+                <p className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
+                  {formatCurrency(profit)}
+                  <span className="text-xs font-medium text-slate-500 ml-1.5">
+                    ({margin.toFixed(1)}%)
+                  </span>
+                </p>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );
