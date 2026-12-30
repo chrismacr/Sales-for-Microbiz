@@ -12,6 +12,7 @@ import {
 } from '../lib/localFolderSync';
 import {
   DBF_MAPPING_NONE,
+  type EodFieldMapping,
   type InventorySnapshotMeta,
   type InvoiceFieldMapping,
   type PoHiFieldMapping,
@@ -37,7 +38,8 @@ interface DriveSyncViewProps {
   onRemapColumns: (
     productMapping: ProductFieldMapping,
     invoiceMapping: InvoiceFieldMapping,
-    poHiMapping: PoHiFieldMapping
+    poHiMapping: PoHiFieldMapping,
+    eodMapping?: EodFieldMapping
   ) => Promise<void>;
 }
 
@@ -72,10 +74,11 @@ export function DriveSyncView({
   const [isSavingSettings, setIsSavingSettings] = useState(false);
 
   // Field mapper tab & draft state
-  const [mapperTab, setMapperTab] = useState<'product' | 'invoice' | 'po_hi'>('product');
+  const [mapperTab, setMapperTab] = useState<'product' | 'invoice' | 'po_hi' | 'eod'>('product');
   const [prodMap, setProdMap] = useState<ProductFieldMapping>(preferences.productMapping);
   const [invMap, setInvMap] = useState<InvoiceFieldMapping>(preferences.invoiceMapping);
   const [poMap, setPoMap] = useState<PoHiFieldMapping>(preferences.poHiMapping);
+  const [eodMap, setEodMap] = useState<EodFieldMapping>(preferences.eodMapping);
   const [isSavingMap, setIsSavingMap] = useState(false);
 
   useEffect(() => {
@@ -84,6 +87,7 @@ export function DriveSyncView({
     setProdMap(preferences.productMapping);
     setInvMap(preferences.invoiceMapping);
     setPoMap(preferences.poHiMapping);
+    setEodMap(preferences.eodMapping);
   }, [preferences]);
 
   const handleSavePrefs = async () => {
@@ -101,7 +105,7 @@ export function DriveSyncView({
   const handleSaveMappings = async () => {
     setIsSavingMap(true);
     try {
-      await onRemapColumns(prodMap, invMap, poMap);
+      await onRemapColumns(prodMap, invMap, poMap, eodMap);
     } finally {
       setIsSavingMap(false);
     }
@@ -112,7 +116,9 @@ export function DriveSyncView({
       ? snapshot?.productFileMeta.columns ?? []
       : mapperTab === 'invoice'
         ? snapshot?.invoiceFileMeta.columns ?? []
-        : snapshot?.poHiFileMeta.columns ?? [];
+        : mapperTab === 'po_hi'
+          ? snapshot?.poHiFileMeta.columns ?? []
+          : snapshot?.eodFileMeta?.columns ?? [];
 
   return (
     <div className="space-y-6">
@@ -205,7 +211,7 @@ export function DriveSyncView({
       </div>
 
       {/* Synced DBF File Status Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           {
             title: 'product.dbf',
@@ -219,8 +225,13 @@ export function DriveSyncView({
           },
           {
             title: 'po_hi.dbf',
-            role: 'Receipts (+), Bar/Rest. Transfers (-) & Losses',
+            role: 'Receipts (+), Transfers (-) & Losses',
             meta: snapshot?.poHiFileMeta,
+          },
+          {
+            title: 'eod.dbf',
+            role: 'End of Day Closeouts & Tender Totals',
+            meta: snapshot?.eodFileMeta,
           },
         ].map(({ title, role, meta }) => (
           <div key={title} className="bg-white border border-slate-200 rounded-lg p-5">
@@ -331,7 +342,8 @@ export function DriveSyncView({
               Pick one or more <span className="font-mono">.dbf</span> files (
               <span className="font-mono">product.dbf</span>,{' '}
               <span className="font-mono">invoice.dbf</span>,{' '}
-              <span className="font-mono">po_hi.dbf</span>) from your computer to parse and save
+              <span className="font-mono">po_hi.dbf</span>,{' '}
+              <span className="font-mono">eod.dbf</span>) from your computer to parse and save
               them locally on this device.
             </p>
           </div>
@@ -373,6 +385,7 @@ export function DriveSyncView({
                 ['product', 'product.dbf'],
                 ['invoice', 'invoice.dbf'],
                 ['po_hi', 'po_hi.dbf'],
+                ['eod', 'eod.dbf'],
               ] as const
             ).map(([tab, label]) => (
               <button
@@ -588,6 +601,53 @@ export function DriveSyncView({
                     type="text"
                     value={poMap[fieldKey]}
                     onChange={(e) => setPoMap({ ...poMap, [fieldKey]: e.target.value })}
+                    placeholder="Auto-detect"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-800"
+                  />
+                )}
+              </div>
+            ))}
+
+          {mapperTab === 'eod' &&
+            (
+              [
+                ['date', 'Closeout Date (DATE)'],
+                ['firstInvoiceNo', 'First Invoice # (FIRSTINV)'],
+                ['invoiceCount', 'Invoice Count (NO_INV)'],
+                ['sales', 'Net Sales (SALES)'],
+                ['total', 'Gross Total (TOTAL)'],
+                ['cogs', 'Cost of Goods (COG)'],
+                ['units', 'Units Sold (UNITS)'],
+                ['cash', 'Cash Tender (CASH)'],
+                ['mcVisa', 'Visa / MC (MC_VISA)'],
+                ['debit', 'Debit Card (DEBIT_CAR)'],
+                ['amex', 'Amex (AM_EXP)'],
+                ['discover', 'Discover (DISCOVER)'],
+                ['check', 'Check (CHECK)'],
+                ['workers', 'Workers / Clerks (WORKERS)'],
+                ['notes', 'Notes (NOTES)'],
+              ] as const
+            ).map(([fieldKey, label]) => (
+              <div key={fieldKey}>
+                <label className="block text-xs font-medium text-slate-600 mb-1">{label}</label>
+                {detectedColumns.length > 0 ? (
+                  <select
+                    value={eodMap[fieldKey]}
+                    onChange={(e) => setEodMap({ ...eodMap, [fieldKey]: e.target.value })}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-800"
+                  >
+                    <option value="">Auto-detect</option>
+                    {detectedColumns.map((col) => (
+                      <option key={col} value={col}>
+                        {col}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={eodMap[fieldKey]}
+                    onChange={(e) => setEodMap({ ...eodMap, [fieldKey]: e.target.value })}
                     placeholder="Auto-detect"
                     className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-800"
                   />

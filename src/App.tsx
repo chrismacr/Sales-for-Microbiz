@@ -34,9 +34,11 @@ import {
   resolveVendorName,
 } from './lib/analytics';
 import {
+  autoMapEodFields,
   autoMapInvoiceFields,
   autoMapPoHiFields,
   autoMapProductFields,
+  normalizeEodRecords,
   normalizeMovements,
   normalizeProducts,
   normalizeSales,
@@ -82,6 +84,8 @@ import {
   type DateRangeFilter,
   type DbfFileMeta,
   type DealPromotion,
+  type EodFieldMapping,
+  type EodRecord,
   type InventorySnapshotMeta,
   type InvoiceFieldMapping,
   type MovementRecord,
@@ -130,6 +134,7 @@ function WorkspaceApp() {
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [sales, setSales] = useState<SalesRecord[]>([]);
   const [movements, setMovements] = useState<MovementRecord[]>([]);
+  const [eodRecords, setEodRecords] = useState<EodRecord[]>([]);
   const [productPhotos, setProductPhotos] = useState<Record<string, string>>({});
   const [costHistory, setCostHistory] = useState<Record<string, CostHistoryEntry[]>>({});
   const [syncLogs, setSyncLogs] = useState<SyncLogEntry[]>([]);
@@ -142,6 +147,7 @@ function WorkspaceApp() {
     product?: ParsedDbfTable;
     invoice?: ParsedDbfTable;
     poHi?: ParsedDbfTable;
+    eod?: ParsedDbfTable;
   }>({});
 
   // Shared reporting date range & Sales Reports shift filter
@@ -236,11 +242,13 @@ function WorkspaceApp() {
         setProducts(bundle.products);
         setSales(bundle.sales);
         setMovements(bundle.movements);
+        setEodRecords(bundle.eodRecords ?? []);
       } else {
         setSnapshot(null);
         setProducts([]);
         setSales([]);
         setMovements([]);
+        setEodRecords([]);
       }
 
       if (desktopMode && loadedPrefs.driveFolderId) {
@@ -280,6 +288,7 @@ function WorkspaceApp() {
       productPayload?: LocalDbfIncrementalPayload;
       invoicePayload?: LocalDbfIncrementalPayload;
       poHiPayload?: LocalDbfIncrementalPayload;
+      eodPayload?: LocalDbfIncrementalPayload;
       prefsSnapshot: UserPreferences;
       silentIfUnchanged?: boolean;
     }) => {
@@ -289,15 +298,17 @@ function WorkspaceApp() {
       const prodP = params.productPayload;
       const invP = params.invoicePayload;
       const poP = params.poHiPayload;
+      const eodP = params.eodPayload;
 
       const prodChanged = Boolean(prodP && prodP.mode !== 'unchanged');
       const invChanged = Boolean(invP && invP.mode !== 'unchanged');
       const poChanged = Boolean(poP && poP.mode !== 'unchanged');
+      const eodChanged = Boolean(eodP && eodP.mode !== 'unchanged');
 
       // Fast exit when nothing changed on disk
-      if (!prodChanged && !invChanged && !poChanged) {
+      if (!prodChanged && !invChanged && !poChanged && !eodChanged) {
         if (!params.silentIfUnchanged) {
-          showToast('Already up to date — no new sales, POs, or product changes since last sync.');
+          showToast('Already up to date — no new sales, POs, EOD, or product changes since last sync.');
         }
         return;
       }
@@ -305,19 +316,24 @@ function WorkspaceApp() {
       let nextProducts = products;
       let nextSales = sales;
       let nextMovements = movements;
+      let nextEodRecords = eodRecords;
 
       let prodMeta: DbfFileMeta = snapshot?.productFileMeta ?? EMPTY_FILE_META;
       let invMeta: DbfFileMeta = snapshot?.invoiceFileMeta ?? EMPTY_FILE_META;
       let poMeta: DbfFileMeta = snapshot?.poHiFileMeta ?? EMPTY_FILE_META;
+      let eodMeta: DbfFileMeta = snapshot?.eodFileMeta ?? EMPTY_FILE_META;
 
       let updatedProdMap = params.prefsSnapshot.productMapping;
       let updatedInvMap = params.prefsSnapshot.invoiceMapping;
       let updatedPoMap = params.prefsSnapshot.poHiMapping;
+      let updatedEodMap = params.prefsSnapshot.eodMapping;
 
       let addedSalesCount: number | null = null;
       let addedMovementsCount: number | null = null;
+      let addedEodCount: number | null = null;
       let invModeUsed: 'unchanged' | 'incremental' | 'full' | 'none' = invP ? invP.mode : 'none';
       let poModeUsed: 'unchanged' | 'incremental' | 'full' | 'none' = poP ? poP.mode : 'none';
+      let eodModeUsed: 'unchanged' | 'incremental' | 'full' | 'none' = eodP ? eodP.mode : 'none';
 
       if (prodP && prodP.mode === 'full' && prodP.buffer) {
         setSyncProgressMsg(`Parsing ${prodP.name}...`);
@@ -444,6 +460,57 @@ function WorkspaceApp() {
         poModeUsed = 'full';
       }
 
+      if (eodP && eodP.mode === 'incremental' && eodP.headerBuffer && eodP.tailBuffer) {
+        setSyncProgressMsg(`Reading new End of Day closeouts from ${eodP.name}...`);
+        const tailTable = parseDbfTailBuffer({
+          headerBuffer: eodP.headerBuffer,
+          tailBuffer: eodP.tailBuffer,
+          fileName: eodP.name,
+          startRecordIndex: eodP.startRecordIndex ?? 0,
+          firstRecordFingerprint: eodP.firstRecordFingerprint ?? '',
+          prevLastRecordFingerprint: eodMeta.watermark?.lastRecordFingerprint,
+        });
+        updatedEodMap = autoMapEodFields(tailTable.columns, updatedEodMap);
+        const deltaEod = normalizeEodRecords(
+          tailTable,
+          updatedEodMap,
+          eodP.startRecordIndex ?? eodRecords.length
+        );
+        nextEodRecords = deltaEod.length > 0 ? eodRecords.concat(deltaEod) : eodRecords;
+        addedEodCount = deltaEod.length;
+        if (rawTablesRef.current.eod) {
+          rawTablesRef.current.eod = {
+            ...rawTablesRef.current.eod,
+            rows: rawTablesRef.current.eod.rows.concat(tailTable.rows),
+            deletedSkipped: rawTablesRef.current.eod.deletedSkipped + tailTable.deletedSkipped,
+          };
+        }
+        eodMeta = {
+          name: eodP.name,
+          modifiedTime: eodP.modifiedTime,
+          size: eodP.size,
+          rowCount: nextEodRecords.length,
+          columns: tailTable.columns,
+          ...(tailTable.watermark ? { watermark: tailTable.watermark } : {}),
+        };
+        eodModeUsed = 'incremental';
+      } else if (eodP && eodP.mode === 'full' && eodP.buffer) {
+        setSyncProgressMsg(`Parsing full ${eodP.name}...`);
+        const table = parseDbfBuffer(eodP.buffer, eodP.name);
+        rawTablesRef.current.eod = table;
+        updatedEodMap = autoMapEodFields(table.columns, updatedEodMap);
+        nextEodRecords = normalizeEodRecords(table, updatedEodMap, 0);
+        eodMeta = {
+          name: eodP.name,
+          modifiedTime: eodP.modifiedTime,
+          size: eodP.size,
+          rowCount: nextEodRecords.length,
+          columns: table.columns,
+          ...(table.watermark ? { watermark: table.watermark } : {}),
+        };
+        eodModeUsed = 'full';
+      }
+
       setSyncProgressMsg('Saving updated snapshot to local storage...');
 
       // When fresh product.dbf is synced, let synced on-hand quantities take over
@@ -471,6 +538,7 @@ function WorkspaceApp() {
         productMapping: updatedProdMap,
         invoiceMapping: updatedInvMap,
         poHiMapping: updatedPoMap,
+        eodMapping: updatedEodMap,
         productOverrides: nextProductOverrides,
       };
       await persistPreferences(nextPrefs);
@@ -483,15 +551,18 @@ function WorkspaceApp() {
         productFileMeta: prodMeta,
         invoiceFileMeta: invMeta,
         poHiFileMeta: poMeta,
+        eodFileMeta: eodMeta,
         products: nextProducts,
         sales: nextSales,
         movements: nextMovements,
+        eodRecords: nextEodRecords,
       });
 
       setSnapshot(savedSnapshot);
       if (prodChanged) setProducts(nextProducts);
       if (invChanged) setSales(nextSales);
       if (poChanged) setMovements(nextMovements);
+      if (eodChanged) setEodRecords(nextEodRecords);
 
       if (prodChanged && nextProducts.length > 0) {
         const syncDateIso = (prodMeta.modifiedTime || new Date().toISOString()).slice(0, 10);
@@ -513,7 +584,7 @@ function WorkspaceApp() {
       }
 
       const durationMs = Math.round(performance.now() - startTime);
-      const presentCount = [prodP, invP, poP].filter(Boolean).length;
+      const coreCount = [prodP, invP, poP].filter(Boolean).length;
       const parts: string[] = [];
       if (prodChanged) {
         parts.push(`${nextProducts.length.toLocaleString()} products`);
@@ -532,20 +603,28 @@ function WorkspaceApp() {
       } else if (poModeUsed === 'full') {
         parts.push(`${nextMovements.length.toLocaleString()} PO rows (full)`);
       }
+      if (eodModeUsed === 'incremental' && addedEodCount !== null) {
+        parts.push(
+          `+${addedEodCount.toLocaleString()} new EOD (${nextEodRecords.length.toLocaleString()} total)`
+        );
+      } else if (eodModeUsed === 'full') {
+        parts.push(`${nextEodRecords.length.toLocaleString()} EOD closeouts`);
+      }
 
       const summaryMsg =
         parts.length > 0
           ? `Synced: ${parts.join(', ')}.`
-          : `Synced ${presentCount} DBF file(s): ${nextProducts.length} products, ${nextSales.length} sales lines, ${nextMovements.length} PO rows.`;
+          : `Synced ${coreCount} DBF file(s): ${nextProducts.length} products, ${nextSales.length} sales lines, ${nextMovements.length} PO rows.`;
 
       const logs = appendLocalSyncLog({
         uid,
         trigger: params.trigger,
-        status: presentCount === 3 ? 'success' : 'partial',
+        status: coreCount === 3 ? 'success' : 'partial',
         folderName: params.folderName || 'Local Import',
         productRows: nextProducts.length,
         invoiceRows: nextSales.length,
         poHiRows: nextMovements.length,
+        eodRows: nextEodRecords.length,
         durationMs,
         message: summaryMsg,
       });
@@ -553,7 +632,7 @@ function WorkspaceApp() {
       setSyncLogs(logs);
       showToast(summaryMsg);
     },
-    [products, sales, movements, snapshot, costHistory, persistPreferences, showToast]
+    [products, sales, movements, eodRecords, snapshot, costHistory, persistPreferences, showToast]
   );
 
   // Sync from linked local folder (Windows Desktop native folder or browser File System Access folder).
@@ -593,6 +672,7 @@ function WorkspaceApp() {
         let productPayload: LocalDbfIncrementalPayload | undefined;
         let invoicePayload: LocalDbfIncrementalPayload | undefined;
         let poHiPayload: LocalDbfIncrementalPayload | undefined;
+        let eodPayload: LocalDbfIncrementalPayload | undefined;
 
         const buildHintsForFolder = (resolvedFolderId: string): DbfIncrementalReadHints => {
           const sameFolder =
@@ -607,6 +687,7 @@ function WorkspaceApp() {
             product: products.length > 0 ? snapshot.productFileMeta : undefined,
             invoice: sales.length > 0 ? snapshot.invoiceFileMeta : undefined,
             poHi: movements.length > 0 ? snapshot.poHiFileMeta : undefined,
+            eod: eodRecords.length > 0 ? snapshot.eodFileMeta : undefined,
           };
         };
 
@@ -633,6 +714,7 @@ function WorkspaceApp() {
             const mInfo =
               findMeta(['po_hi.dbf', 'pohi.dbf', 'po-hi.dbf'], 'po_hi') ??
               findMeta([], 'pohi');
+            const eInfo = findMeta(['eod.dbf', 'eod_hi.dbf', 'closeout.dbf']);
             const sameFile = (
               info: LocalDbfFileInfo | undefined,
               meta: DbfFileMeta | undefined
@@ -641,7 +723,8 @@ function WorkspaceApp() {
             if (
               sameFile(pInfo, hints.product) &&
               sameFile(iInfo, hints.invoice) &&
-              sameFile(mInfo, hints.poHi)
+              sameFile(mInfo, hints.poHi) &&
+              sameFile(eInfo, hints.eod)
             ) {
               return;
             }
@@ -650,12 +733,13 @@ function WorkspaceApp() {
           setSyncProgressMsg(
             forceFull
               ? `Reading all DBF files from ${scan.folderName}...`
-              : `Checking for new sales & POs in ${scan.folderName}...`
+              : `Checking for new sales, POs & EOD in ${scan.folderName}...`
           );
           const read = await readDesktopDbfFilesIncremental(targetDesktopPath, hints);
           productPayload = read.product;
           invoicePayload = read.invoice;
           poHiPayload = read.poHi;
+          eodPayload = read.eod;
         } else if (browserFolderRef.current) {
           const browserFolderId = browserFolderRef.current.name;
           const hints = buildHintsForFolder(browserFolderId);
@@ -663,7 +747,7 @@ function WorkspaceApp() {
           setSyncProgressMsg(
             forceFull
               ? `Reading all DBF files from "${browserFolderId}"...`
-              : `Checking for new sales & POs in "${browserFolderId}"...`
+              : `Checking for new sales, POs & EOD in "${browserFolderId}"...`
           );
           const { result, dbfFiles } = await readBrowserFolderDbfsIncremental(
             browserFolderRef.current,
@@ -676,11 +760,12 @@ function WorkspaceApp() {
           productPayload = result.product;
           invoicePayload = result.invoice;
           poHiPayload = result.poHi;
+          eodPayload = result.eod;
         }
 
-        if (!productPayload && !invoicePayload && !poHiPayload) {
+        if (!productPayload && !invoicePayload && !poHiPayload && !eodPayload) {
           throw new Error(
-            `No product.dbf, invoice.dbf, or po_hi.dbf files were found inside "${folderName}".`
+            `No product.dbf, invoice.dbf, po_hi.dbf, or eod.dbf files were found inside "${folderName}".`
           );
         }
 
@@ -691,6 +776,7 @@ function WorkspaceApp() {
           productPayload,
           invoicePayload,
           poHiPayload,
+          eodPayload,
           prefsSnapshot: {
             ...activePrefs,
             driveFolderId: folderId,
@@ -725,6 +811,7 @@ function WorkspaceApp() {
       products.length,
       sales.length,
       movements.length,
+      eodRecords.length,
       processAndPersistTables,
       showToast,
       openSettingsTab,
@@ -795,12 +882,16 @@ function WorkspaceApp() {
       const pFile = findMatch('product.dbf', 'product');
       const iFile = findMatch('invoice.dbf', 'invoice');
       const mFile = findMatch('po_hi.dbf', 'po_hi') ?? findMatch('pohi.dbf', 'pohi');
+      const eFile =
+        files.find((f) => f.name.toLowerCase() === 'eod.dbf') ??
+        files.find((f) => f.name.toLowerCase() === 'eod_hi.dbf') ??
+        files.find((f) => f.name.toLowerCase() === 'closeout.dbf');
 
-      if (!pFile && !iFile && !mFile) {
-        throw new Error('Please choose product.dbf, invoice.dbf, or po_hi.dbf files.');
+      if (!pFile && !iFile && !mFile && !eFile) {
+        throw new Error('Please choose product.dbf, invoice.dbf, po_hi.dbf, or eod.dbf files.');
       }
 
-      const [productPayload, invoicePayload, poHiPayload] = await Promise.all([
+      const [productPayload, invoicePayload, poHiPayload, eodPayload] = await Promise.all([
         pFile
           ? readBrowserFileIncremental(
               pFile,
@@ -825,6 +916,14 @@ function WorkspaceApp() {
               false
             )
           : Promise.resolve(undefined),
+        eFile
+          ? readBrowserFileIncremental(
+              eFile,
+              eodRecords.length > 0 ? snapshot?.eodFileMeta : undefined,
+              true,
+              false
+            )
+          : Promise.resolve(undefined),
       ]);
 
       await processAndPersistTables({
@@ -834,6 +933,7 @@ function WorkspaceApp() {
         productPayload,
         invoicePayload,
         poHiPayload,
+        eodPayload,
         prefsSnapshot: activePrefs,
       });
     } catch (err) {
@@ -1407,7 +1507,8 @@ function WorkspaceApp() {
   const handleRemapColumns = async (
     productMapping: ProductFieldMapping,
     invoiceMapping: InvoiceFieldMapping,
-    poHiMapping: PoHiFieldMapping
+    poHiMapping: PoHiFieldMapping,
+    eodMapping?: EodFieldMapping
   ) => {
     const raw = rawTablesRef.current;
     const resolvedProdMap = raw.product
@@ -1419,21 +1520,27 @@ function WorkspaceApp() {
     const resolvedPoMap = raw.poHi
       ? autoMapPoHiFields(raw.poHi.columns, poHiMapping)
       : poHiMapping;
+    const nextEodMappingInput = eodMapping ?? activePrefs.eodMapping;
+    const resolvedEodMap = raw.eod
+      ? autoMapEodFields(raw.eod.columns, nextEodMappingInput)
+      : nextEodMappingInput;
 
     const nextPrefs: UserPreferences = {
       ...activePrefs,
       productMapping: resolvedProdMap,
       invoiceMapping: resolvedInvMap,
       poHiMapping: resolvedPoMap,
+      eodMapping: resolvedEodMap,
     };
     await persistPreferences(nextPrefs);
 
-    if (raw.product || raw.invoice || raw.poHi) {
+    if (raw.product || raw.invoice || raw.poHi || raw.eod) {
       const nextProducts = raw.product ? normalizeProducts(raw.product, resolvedProdMap) : products;
       const lookup = new Map<string, ProductRecord>();
       for (const p of nextProducts) lookup.set(p.sku.toUpperCase(), p);
       const nextSales = raw.invoice ? normalizeSales(raw.invoice, resolvedInvMap, lookup) : sales;
       const nextMovements = raw.poHi ? normalizeMovements(raw.poHi, resolvedPoMap, lookup) : movements;
+      const nextEod = raw.eod ? normalizeEodRecords(raw.eod, resolvedEodMap) : eodRecords;
 
       const updatedSnapshot = await saveLocalDataset({
         uid: LOCAL_WORKSPACE_ID,
@@ -1443,14 +1550,17 @@ function WorkspaceApp() {
         productFileMeta: snapshot?.productFileMeta ?? EMPTY_FILE_META,
         invoiceFileMeta: snapshot?.invoiceFileMeta ?? EMPTY_FILE_META,
         poHiFileMeta: snapshot?.poHiFileMeta ?? EMPTY_FILE_META,
+        eodFileMeta: snapshot?.eodFileMeta ?? EMPTY_FILE_META,
         products: nextProducts,
         sales: nextSales,
         movements: nextMovements,
+        eodRecords: nextEod,
       });
       setSnapshot(updatedSnapshot);
       setProducts(nextProducts);
       setSales(nextSales);
       setMovements(nextMovements);
+      setEodRecords(nextEod);
       showToast('Column mappings saved and records re-normalized.');
     } else if (
       (productMapping.liquorType === DBF_MAPPING_NONE && products.some((p) => p.liquorType)) ||
@@ -1489,9 +1599,11 @@ function WorkspaceApp() {
         productFileMeta: snapshot?.productFileMeta ?? EMPTY_FILE_META,
         invoiceFileMeta: snapshot?.invoiceFileMeta ?? EMPTY_FILE_META,
         poHiFileMeta: snapshot?.poHiFileMeta ?? EMPTY_FILE_META,
+        eodFileMeta: snapshot?.eodFileMeta ?? EMPTY_FILE_META,
         products: nextProducts,
         sales: nextSales,
         movements,
+        eodRecords,
       });
       setSnapshot(updatedSnapshot);
       setProducts(nextProducts);
@@ -1500,8 +1612,9 @@ function WorkspaceApp() {
     } else {
       // Clear saved incremental watermarks so next sync re-parses cleanly with the updated column mapping
       if (snapshot) {
-        const stripWm = (m: DbfFileMeta): DbfFileMeta => {
-          const { watermark: _wm, ...rest } = m;
+        const stripWm = (m: DbfFileMeta | undefined): DbfFileMeta => {
+          const base = m ?? EMPTY_FILE_META;
+          const { watermark: _wm, ...rest } = base;
           return { ...rest, modifiedTime: '', size: 0 };
         };
         const updatedSnapshot = await saveLocalDataset({
@@ -1512,9 +1625,11 @@ function WorkspaceApp() {
           productFileMeta: stripWm(snapshot.productFileMeta),
           invoiceFileMeta: stripWm(snapshot.invoiceFileMeta),
           poHiFileMeta: stripWm(snapshot.poHiFileMeta),
+          eodFileMeta: stripWm(snapshot.eodFileMeta),
           products,
           sales,
           movements,
+          eodRecords,
         });
         setSnapshot(updatedSnapshot);
       }
@@ -1806,6 +1921,7 @@ function WorkspaceApp() {
               allSales={formattedSales}
               allMovements={formattedMovements}
               allProducts={effectiveProducts}
+              eodRecords={eodRecords}
               skuLinks={activePrefs.skuLinks}
               promotions={activePrefs.promotions}
               dateRangeStart={dateFilter.preset === 'all' ? '' : (dateBounds.start ?? '')}

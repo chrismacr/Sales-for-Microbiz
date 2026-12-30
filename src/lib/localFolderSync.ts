@@ -31,6 +31,7 @@ export interface DbfIncrementalReadHints {
   product?: DbfFileMeta;
   invoice?: DbfFileMeta;
   poHi?: DbfFileMeta;
+  eod?: DbfFileMeta;
 }
 
 export interface LocalFolderScanResult {
@@ -45,6 +46,7 @@ export interface LocalFolderReadResult {
   product?: LocalDbfPayload;
   invoice?: LocalDbfPayload;
   poHi?: LocalDbfPayload;
+  eod?: LocalDbfPayload;
 }
 
 export interface LocalFolderIncrementalReadResult {
@@ -53,6 +55,7 @@ export interface LocalFolderIncrementalReadResult {
   product?: LocalDbfIncrementalPayload;
   invoice?: LocalDbfIncrementalPayload;
   poHi?: LocalDbfIncrementalPayload;
+  eod?: LocalDbfIncrementalPayload;
 }
 
 interface DesktopDbfBytes {
@@ -75,6 +78,7 @@ interface TauriDbfReadResult {
   product: TauriDbfPayloadB64 | null;
   invoice: TauriDbfPayloadB64 | null;
   poHi: TauriDbfPayloadB64 | null;
+  eod?: TauriDbfPayloadB64 | null;
 }
 
 interface TauriIncrementalDbfPayloadB64 {
@@ -95,6 +99,7 @@ interface TauriIncrementalDbfReadResult {
   product: TauriIncrementalDbfPayloadB64 | null;
   invoice: TauriIncrementalDbfPayloadB64 | null;
   poHi: TauriIncrementalDbfPayloadB64 | null;
+  eod?: TauriIncrementalDbfPayloadB64 | null;
 }
 
 export interface DesktopAppInfo {
@@ -157,6 +162,7 @@ interface MicrobizDesktopBridge {
     product: DesktopDbfBytes | null;
     invoice: DesktopDbfBytes | null;
     poHi: DesktopDbfBytes | null;
+    eod?: DesktopDbfBytes | null;
   }>;
   getAppInfo?: () => Promise<DesktopAppInfo>;
   checkGithubUpdate?: (repoSlug: string) => Promise<GithubUpdateCheckResult>;
@@ -283,6 +289,7 @@ export async function readDesktopDbfFiles(folderPath: string): Promise<LocalFold
       product: wrapB64(raw.product),
       invoice: wrapB64(raw.invoice),
       poHi: wrapB64(raw.poHi),
+      eod: wrapB64(raw.eod ?? null),
     };
   }
   if (!window.microbizDesktop) {
@@ -304,6 +311,7 @@ export async function readDesktopDbfFiles(folderPath: string): Promise<LocalFold
     product: wrap(raw.product),
     invoice: wrap(raw.invoice),
     poHi: wrap(raw.poHi),
+    eod: wrap(raw.eod ?? null),
   };
 }
 
@@ -426,6 +434,7 @@ export async function readDesktopDbfFilesIncremental(
             product: buildRustHint(hints.product),
             invoice: buildRustHint(hints.invoice),
             poHi: buildRustHint(hints.poHi),
+            eod: buildRustHint(hints.eod),
           },
         }
       );
@@ -477,6 +486,7 @@ export async function readDesktopDbfFilesIncremental(
         product: wrap(raw.product),
         invoice: wrap(raw.invoice),
         poHi: wrap(raw.poHi),
+        eod: wrap(raw.eod ?? null),
       };
     } catch {
       // Fallback for older Tauri desktop shells without read_dbf_files_incremental:
@@ -491,6 +501,7 @@ export async function readDesktopDbfFilesIncremental(
     product: convertFullToIncrementalPayload(full.product, hints.product, false, forceFull),
     invoice: convertFullToIncrementalPayload(full.invoice, hints.invoice, true, forceFull),
     poHi: convertFullToIncrementalPayload(full.poHi, hints.poHi, true, forceFull),
+    eod: convertFullToIncrementalPayload(full.eod, hints.eod, true, forceFull),
   };
 }
 
@@ -612,9 +623,10 @@ export async function readBrowserFolderDbfsIncremental(
   const poHiFile =
     matchNamedFile(files, ['po_hi.dbf', 'pohi.dbf', 'po-hi.dbf'], 'po_hi') ??
     matchNamedFile(files, [], 'pohi');
+  const eodFile = matchNamedFile(files, ['eod.dbf', 'eod_hi.dbf', 'closeout.dbf']);
 
   const forceFull = Boolean(hints.forceFull);
-  const [product, invoice, poHi] = await Promise.all([
+  const [product, invoice, poHi, eod] = await Promise.all([
     productFile
       ? readBrowserFileIncremental(productFile, hints.product, false, forceFull)
       : Promise.resolve(undefined),
@@ -623,6 +635,9 @@ export async function readBrowserFolderDbfsIncremental(
       : Promise.resolve(undefined),
     poHiFile
       ? readBrowserFileIncremental(poHiFile, hints.poHi, true, forceFull)
+      : Promise.resolve(undefined),
+    eodFile
+      ? readBrowserFileIncremental(eodFile, hints.eod, true, forceFull)
       : Promise.resolve(undefined),
   ]);
 
@@ -633,6 +648,7 @@ export async function readBrowserFolderDbfsIncremental(
       product,
       invoice,
       poHi,
+      eod,
     },
     dbfFiles: files.map((f) => ({
       name: f.name,
@@ -661,6 +677,7 @@ export async function readBrowserFolderDbfs(
   const poHiFile =
     matchNamedFile(files, ['po_hi.dbf', 'pohi.dbf', 'po-hi.dbf'], 'po_hi') ??
     matchNamedFile(files, [], 'pohi');
+  const eodFile = matchNamedFile(files, ['eod.dbf', 'eod_hi.dbf', 'closeout.dbf']);
 
   const toPayload = async (f?: File): Promise<LocalDbfPayload | undefined> => {
     if (!f) return undefined;
@@ -672,10 +689,11 @@ export async function readBrowserFolderDbfs(
     };
   };
 
-  const [product, invoice, poHi] = await Promise.all([
+  const [product, invoice, poHi, eod] = await Promise.all([
     toPayload(productFile),
     toPayload(invoiceFile),
     toPayload(poHiFile),
+    toPayload(eodFile),
   ]);
 
   return {
@@ -685,6 +703,7 @@ export async function readBrowserFolderDbfs(
       product,
       invoice,
       poHi,
+      eod,
     },
     dbfFiles: files.map((f) => ({
       name: f.name,

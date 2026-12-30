@@ -44,6 +44,7 @@ import type {
 } from '../lib/localFolderSync';
 import type {
   EnrichedSkuItem,
+  EodFieldMapping,
   InventorySnapshotMeta,
   InvoiceFieldMapping,
   PoHiFieldMapping,
@@ -71,7 +72,8 @@ interface SettingsViewProps {
   onRemapColumns: (
     productMapping: ProductFieldMapping,
     invoiceMapping: InvoiceFieldMapping,
-    poHiMapping: PoHiFieldMapping
+    poHiMapping: PoHiFieldMapping,
+    eodMapping?: EodFieldMapping
   ) => Promise<void>;
   preferences: UserPreferences;
   items: EnrichedSkuItem[];

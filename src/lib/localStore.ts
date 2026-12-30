@@ -1,4 +1,5 @@
 import {
+  DEFAULT_EOD_MAPPING,
   DEFAULT_INVOICE_MAPPING,
   DEFAULT_POHI_MAPPING,
   DEFAULT_PRODUCT_MAPPING,
@@ -8,6 +9,7 @@ import {
   type DbfFileMeta,
   type DbfIncrementalWatermark,
   type DealPromotion,
+  type EodRecord,
   type InventorySnapshotMeta,
   type MovementRecord,
   type ProductOverride,
@@ -35,6 +37,7 @@ export interface LocalDatasetBundle {
   products: ProductRecord[];
   sales: SalesRecord[];
   movements: MovementRecord[];
+  eodRecords?: EodRecord[];
 }
 
 function clampStr(val: string | undefined, maxLen: number): string {
@@ -266,9 +269,11 @@ export async function migrateLegacyLocalWorkspace(targetUid = LOCAL_WORKSPACE_ID
           productFileMeta: legacyDataset.snapshot.productFileMeta,
           invoiceFileMeta: legacyDataset.snapshot.invoiceFileMeta,
           poHiFileMeta: legacyDataset.snapshot.poHiFileMeta,
+          eodFileMeta: legacyDataset.snapshot.eodFileMeta,
           products: legacyDataset.products,
           sales: legacyDataset.sales,
           movements: legacyDataset.movements,
+          eodRecords: legacyDataset.eodRecords ?? [],
         });
       }
     }
@@ -337,6 +342,7 @@ export function buildDefaultPreferences(uid: string): UserPreferences {
     productMapping: { ...DEFAULT_PRODUCT_MAPPING },
     invoiceMapping: { ...DEFAULT_INVOICE_MAPPING },
     poHiMapping: { ...DEFAULT_POHI_MAPPING },
+    eodMapping: { ...DEFAULT_EOD_MAPPING },
     vendorTypes: {},
     vendorNames: {},
     productOverrides: {},
@@ -374,6 +380,7 @@ export function loadLocalPreferences(uid: string): UserPreferences {
       productMapping: sanitizeMapping(parsed.productMapping, DEFAULT_PRODUCT_MAPPING),
       invoiceMapping: sanitizeMapping(parsed.invoiceMapping, DEFAULT_INVOICE_MAPPING),
       poHiMapping: sanitizeMapping(parsed.poHiMapping, DEFAULT_POHI_MAPPING),
+      eodMapping: sanitizeMapping(parsed.eodMapping, DEFAULT_EOD_MAPPING),
       vendorTypes: sanitizeVendorTypes(parsed.vendorTypes),
       vendorNames: sanitizeVendorNames(parsed.vendorNames),
       productOverrides: sanitizeProductOverrides(parsed.productOverrides),
@@ -404,6 +411,7 @@ export function saveLocalPreferences(uid: string, prefs: UserPreferences): void 
     productMapping: sanitizeMapping(prefs.productMapping, DEFAULT_PRODUCT_MAPPING),
     invoiceMapping: sanitizeMapping(prefs.invoiceMapping, DEFAULT_INVOICE_MAPPING),
     poHiMapping: sanitizeMapping(prefs.poHiMapping, DEFAULT_POHI_MAPPING),
+    eodMapping: sanitizeMapping(prefs.eodMapping, DEFAULT_EOD_MAPPING),
     vendorTypes: sanitizeVendorTypes(prefs.vendorTypes),
     vendorNames: sanitizeVendorNames(prefs.vendorNames),
     productOverrides: sanitizeProductOverrides(prefs.productOverrides),
@@ -437,6 +445,7 @@ export function appendLocalSyncLog(params: {
   productRows: number;
   invoiceRows: number;
   poHiRows: number;
+  eodRows?: number;
   durationMs: number;
   message: string;
 }): SyncLogEntry[] {
@@ -449,6 +458,7 @@ export function appendLocalSyncLog(params: {
     productRows: Math.max(0, Math.round(params.productRows)),
     invoiceRows: Math.max(0, Math.round(params.invoiceRows)),
     poHiRows: Math.max(0, Math.round(params.poHiRows)),
+    ...(params.eodRows !== undefined ? { eodRows: Math.max(0, Math.round(params.eodRows)) } : {}),
     durationMs: Math.max(0, Math.round(params.durationMs)),
     message: clampStr(params.message, 500),
     createdAtIso: new Date().toISOString(),
@@ -503,9 +513,11 @@ export async function saveLocalDataset(params: {
   productFileMeta: DbfFileMeta;
   invoiceFileMeta: DbfFileMeta;
   poHiFileMeta: DbfFileMeta;
+  eodFileMeta?: DbfFileMeta;
   products: ProductRecord[];
   sales: SalesRecord[];
   movements: MovementRecord[];
+  eodRecords?: EodRecord[];
 }): Promise<InventorySnapshotMeta> {
   const {
     uid,
@@ -515,9 +527,11 @@ export async function saveLocalDataset(params: {
     productFileMeta,
     invoiceFileMeta,
     poHiFileMeta,
+    eodFileMeta,
     products,
     sales,
     movements,
+    eodRecords = [],
   } = params;
 
   const totalInventoryValue = Number(
@@ -541,6 +555,7 @@ export async function saveLocalDataset(params: {
     productFileMeta: sanitizeFileMeta(productFileMeta),
     invoiceFileMeta: sanitizeFileMeta(invoiceFileMeta),
     poHiFileMeta: sanitizeFileMeta(poHiFileMeta),
+    eodFileMeta: sanitizeFileMeta(eodFileMeta),
     productChunkCount: products.length > 0 ? 1 : 0,
     salesChunkCount: sales.length > 0 ? 1 : 0,
     movementChunkCount: movements.length > 0 ? 1 : 0,
@@ -557,6 +572,7 @@ export async function saveLocalDataset(params: {
     products,
     sales,
     movements,
+    eodRecords,
   };
 
   const db = await openLocalDb();

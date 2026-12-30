@@ -18,6 +18,7 @@ import {
   type SlowMoverRow,
   type VendorSalesBreakdownRow,
 } from './analytics';
+import type { EodDetailReport } from './eod';
 import type { EvaluatedDeal, PromotionsReportBundle } from './promotions';
 import { VENDOR_TYPE_META, type EnrichedSkuItem, type MovementRecord, type SalesRecord } from '../types/inventory';
 
@@ -1874,4 +1875,133 @@ export function exportPromotionsPdf(
 
   pdf.save(`sales_for_microbiz_promotions_deals_${sanitizeFileSlug(periodLabel)}.pdf`);
 }
+
+export function exportEodReportCsv(report: EodDetailReport): void {
+  const slug = sanitizeFileSlug(report.session.eod?.date || report.session.endDate || 'eod');
+  const headers = [
+    'Section',
+    'SKU / Tender',
+    'Product / Label',
+    'Category',
+    'Liquor Type',
+    'Day Qty',
+    'Night Qty',
+    'Total Qty',
+    'Avg Price',
+    'Revenue / Amount',
+    'COGS',
+    'Gross Profit',
+    'Margin %',
+  ];
+
+  const rows: (string | number)[][] = [
+    ...report.tenders.map((t) => [
+      'Tender Total',
+      t.key,
+      t.label,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      t.amount.toFixed(2),
+      '',
+      '',
+      `${t.sharePct.toFixed(1)}%`,
+    ]),
+    ...report.products.map((p) => [
+      'Product Sold',
+      p.sku,
+      p.name,
+      p.category,
+      p.liquorType,
+      p.dayUnits,
+      p.nightUnits,
+      p.totalUnits,
+      p.avgUnitPrice.toFixed(2),
+      p.revenue.toFixed(2),
+      p.cogs.toFixed(2),
+      p.grossProfit.toFixed(2),
+      `${p.marginPct.toFixed(1)}%`,
+    ]),
+  ];
+
+  exportCsv(headers, rows, `sales_for_microbiz_eod_${slug}.csv`);
+}
+
+export function exportEodReportPdf(report: EodDetailReport): void {
+  const { session } = report;
+  const slug = sanitizeFileSlug(session.eod?.date || session.endDate || 'eod');
+  const span =
+    session.startDate && session.endDate && session.startDate !== session.endDate
+      ? `${session.startDate} to ${session.endDate}`
+      : session.eod?.date || session.startDate || 'End of Day';
+  const invRange = session.firstInvoiceNo
+    ? ` · Invoices #${session.firstInvoiceNo}${session.lastInvoiceNo ? `–#${session.lastInvoiceNo}` : ''}`
+    : '';
+
+  const pdf = initPdfDocument(
+    session.isOpenShift ? 'Open Shift Sales Report' : 'End of Day Sales & Closeout Report',
+    `Window: ${span}${invRange} · ${report.products.length} SKUs sold`,
+    [
+      { label: 'Net Sales', value: formatCurrency(report.eodSales) },
+      { label: 'Gross Total (w/ Tax)', value: formatCurrency(report.eodTotal) },
+      { label: 'Gross Profit', value: `${formatCurrency(report.eodGrossProfit)} (${report.eodMarginPct.toFixed(1)}%)` },
+      { label: 'Units / Invoices', value: `${formatNumber(report.eodUnits, 1)} / ${report.eodInvoiceCount.toLocaleString()}` },
+    ]
+  );
+
+  let cursorY = 130;
+
+  if (report.tenders.length > 0) {
+    autoTable(pdf, {
+      startY: cursorY,
+      head: [['Tender Type (eod.dbf)', 'Amount', '% of Tenders']],
+      body: report.tenders.map((t) => [t.label, formatCurrency(t.amount), `${t.sharePct.toFixed(1)}%`]),
+      styles: { fontSize: 8.2, cellPadding: 4, textColor: [15, 23, 42] },
+      headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: {
+        1: { halign: 'right', fontStyle: 'bold' },
+        2: { halign: 'right' },
+      },
+      margin: { left: 36, right: 36 },
+    });
+    cursorY = ((pdf as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 220) + 18;
+  }
+
+  autoTable(pdf, {
+    startY: cursorY,
+    head: [['SKU', 'Product', 'Category', 'Day', 'Night', 'Total Qty', 'Avg Price', 'Revenue', 'Profit', 'Margin']],
+    body: report.products.slice(0, 200).map((p) => [
+      p.sku,
+      p.name.slice(0, 32),
+      p.category.slice(0, 18),
+      p.dayUnits !== 0 ? formatNumber(p.dayUnits, 1) : '—',
+      p.nightUnits !== 0 ? formatNumber(p.nightUnits, 1) : '—',
+      formatNumber(p.totalUnits, 1),
+      formatCurrency(p.avgUnitPrice),
+      formatCurrency(p.revenue),
+      formatCurrency(p.grossProfit),
+      `${p.marginPct.toFixed(1)}%`,
+    ]),
+    styles: { fontSize: 7.5, cellPadding: 3.8, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [29, 78, 216], textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+      5: { halign: 'right', fontStyle: 'bold' },
+      6: { halign: 'right' },
+      7: { halign: 'right', fontStyle: 'bold' },
+      8: { halign: 'right' },
+      9: { halign: 'right' },
+    },
+    margin: { left: 36, right: 36 },
+  });
+
+  pdf.save(`sales_for_microbiz_eod_${slug}.pdf`);
+}
+
 

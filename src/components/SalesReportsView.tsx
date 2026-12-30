@@ -55,11 +55,13 @@ import {
   exportVendorSalesCsv,
   exportVendorSalesPdf,
 } from '../lib/exporters';
+import { buildEodWorkspaceIndex } from '../lib/eod';
 import { buildPromotionsReport } from '../lib/promotions';
 import type {
   DateRangeFilter,
   DealPromotion,
   EnrichedSkuItem,
+  EodRecord,
   MovementRecord,
   ProductRecord,
   SalesRecord,
@@ -73,6 +75,7 @@ import {
   SalesDayNightReport,
   type DayNightSortField,
 } from './sales/SalesDayNightReport';
+import { SalesEodReport } from './sales/SalesEodReport';
 import {
   SalesSlowMoversReport,
   type SlowMoverSortField,
@@ -90,6 +93,7 @@ import { SalesPromotionsReport } from './sales/SalesPromotionsReport';
 
 type SalesReportTab =
   | 'overview'
+  | 'eod'
   | 'dayNight'
   | 'categoryLiquor'
   | 'vendor'
@@ -100,6 +104,7 @@ type SalesReportTab =
 
 const REPORT_TABS: { id: SalesReportTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
+  { id: 'eod', label: 'End of Day' },
   { id: 'dayNight', label: 'Day vs Night' },
   { id: 'categoryLiquor', label: 'Category & Liquor' },
   { id: 'vendor', label: 'By Vendor' },
@@ -117,6 +122,7 @@ interface SalesReportsViewProps {
   allSales: SalesRecord[];
   allMovements: MovementRecord[];
   allProducts: ProductRecord[];
+  eodRecords: EodRecord[];
   skuLinks: Record<string, string>;
   promotions: DealPromotion[];
   dateRangeStart: string;
@@ -142,6 +148,7 @@ export function SalesReportsView({
   allSales,
   allMovements,
   allProducts,
+  eodRecords,
   skuLinks,
   promotions,
   dateRangeStart,
@@ -704,6 +711,12 @@ export function SalesReportsView({
     dateRangeEnd,
   ]);
 
+  // --- End of Day workspace index (lazy: computed only while End of Day tab is active) ---
+  const eodWorkspace = useMemo(() => {
+    if (activeReport !== 'eod') return null;
+    return buildEodWorkspaceIndex(eodRecords, allSales);
+  }, [activeReport, eodRecords, allSales]);
+
   // Sort togglers
   const toggleSkuSort = (
     field:
@@ -841,6 +854,8 @@ export function SalesReportsView({
     switch (activeReport) {
       case 'overview':
         return filteredSales.length > 0 || topSkus.length > 0;
+      case 'eod':
+        return (eodWorkspace?.sessions.length ?? 0) > 0;
       case 'dayNight':
         return allPeriodSales.length > 0 && dayNightRows.length > 0;
       case 'categoryLiquor':
@@ -871,6 +886,7 @@ export function SalesReportsView({
     monthlyRows.length,
     slowRows.length,
     promotionsBundle,
+    eodWorkspace,
   ]);
 
   const handleExportCsv = () => {
@@ -971,7 +987,7 @@ export function SalesReportsView({
   const pageCount = Math.max(1, Math.ceil(activeTotal / PAGE_SIZE));
   const safePage = Math.min(page, pageCount - 1);
 
-  if (allPeriodSales.length === 0 && allPeriodEnrichedItems.length === 0) {
+  if (allPeriodSales.length === 0 && allPeriodEnrichedItems.length === 0 && eodRecords.length === 0) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-12 text-center max-w-2xl mx-auto mt-8">
         <h2 className="text-xl font-bold text-slate-900 mb-2">No sales data available</h2>
@@ -1038,6 +1054,7 @@ export function SalesReportsView({
           })}
         </div>
 
+        {activeReport !== 'eod' && (
         <div className="p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
@@ -1173,7 +1190,20 @@ export function SalesReportsView({
             </button>
           </div>
         </div>
+        )}
       </div>
+
+      {/* End of Day Closeout & Multi-Date Sales Report */}
+      {activeReport === 'eod' && eodWorkspace && (
+        <SalesEodReport
+          workspace={eodWorkspace}
+          products={allProducts}
+          skuLinks={skuLinks}
+          vendorNames={vendorNames}
+          onGoToSync={onGoToSync}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* Tab 1: Overview */}
       {activeReport === 'overview' && (

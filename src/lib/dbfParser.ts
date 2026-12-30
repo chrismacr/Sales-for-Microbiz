@@ -1,6 +1,8 @@
 import {
   DBF_MAPPING_NONE,
   type DbfIncrementalWatermark,
+  type EodFieldMapping,
+  type EodRecord,
   type InvoiceFieldMapping,
   type MovementRecord,
   type ParsedDbfTable,
@@ -621,6 +623,37 @@ export function autoMapPoHiFields(
   };
 }
 
+export function autoMapEodFields(
+  columns: string[],
+  saved?: Partial<EodFieldMapping>
+): EodFieldMapping {
+  return {
+    date: findColumn(columns, ['DATE', 'EOD_DATE', 'CLOSE_DATE', 'CLOS_DATE', 'TRANS_DATE'], saved?.date),
+    firstInvoiceNo: findColumn(
+      columns,
+      ['FIRSTINV', 'FIRST_INV', 'STARTINV', 'START_INV', 'BEGIN_INV', 'INV_START'],
+      saved?.firstInvoiceNo
+    ),
+    invoiceCount: findColumn(
+      columns,
+      ['NO_INV', 'NO_INVOIC', 'NO_INVOICE', 'NO_I', 'NUM_INV', 'INV_COUNT', 'INVOICES', 'NOINV'],
+      saved?.invoiceCount
+    ),
+    sales: findColumn(columns, ['SALES', 'NET_SALES', 'SUBTOTAL', 'MERCH_SALE'], saved?.sales),
+    total: findColumn(columns, ['TOTAL', 'GROSS', 'GRAND_TOT', 'TOTAL_SALE'], saved?.total),
+    cogs: findColumn(columns, ['COG', 'COGS', 'COST', 'TOT_COST', 'COST_GOODS'], saved?.cogs),
+    units: findColumn(columns, ['UNITS', 'QTY', 'QTY_SOLD', 'UNITS_SOLD', 'ITEMS'], saved?.units),
+    cash: findColumn(columns, ['CASH', 'CASH_TOT', 'CASH_TEND'], saved?.cash),
+    mcVisa: findColumn(columns, ['MC_VISA', 'MCVISA', 'VISA_MC', 'CREDIT', 'CARD'], saved?.mcVisa),
+    debit: findColumn(columns, ['DEBIT_CARD', 'DEBIT_CAR', 'DEBIT', 'ATM', 'PIN_DEBIT'], saved?.debit),
+    amex: findColumn(columns, ['AM_EXP', 'AMEX', 'AM_EX', 'AMERICAN'], saved?.amex),
+    discover: findColumn(columns, ['DISCOVER', 'DISC', 'NOVUS'], saved?.discover),
+    check: findColumn(columns, ['CHECK', 'CHECKS', 'CHK'], saved?.check),
+    workers: findColumn(columns, ['WORKERS', 'WORKER', 'CLERKS', 'CLERK', 'CASHIER', 'USER'], saved?.workers),
+    notes: findColumn(columns, ['NOTES', 'NOTE', 'MEMO', 'COMMENT'], saved?.notes),
+  };
+}
+
 function asString(val: string | number | boolean | null | undefined, maxLen = 140): string {
   if (val === null || val === undefined) return '';
   return String(val).trim().slice(0, maxLen);
@@ -851,6 +884,147 @@ export function normalizeMovements(
       vendorId,
       source: resolvedName,
       note,
+    });
+  }
+
+  return records;
+}
+
+export function normalizeEodRecords(
+  table: ParsedDbfTable,
+  mapping: EodFieldMapping,
+  startRowIndex = 0
+): EodRecord[] {
+  const cols = table.columns;
+  const colTax1 = findColumn(cols, ['TAX', 'TAX1', 'TAX_1']);
+  const colTax2 = findColumn(cols, ['TAX2', 'TAX_2']);
+  const colTax3 = findColumn(cols, ['TAX3', 'TAX_3']);
+  const colTax4 = findColumn(cols, ['TAX4', 'TAX_4']);
+  const colReturns = findColumn(cols, ['RETURNS', 'RETURN', 'RET_AMT']);
+  const colUnitsRet = findColumn(cols, ['UNITS_R', 'UNITS_RET', 'RET_UNITS', 'QTY_RET']);
+  const colCharge = findColumn(cols, ['CHARGE', 'HOUSE_CHG', 'ACCT_CHG']);
+  const colCoupon = findColumn(cols, ['COUPON', 'COUPONS', 'COUP']);
+  const colEbt = findColumn(cols, ['EBT', 'FOODSTAMP']);
+  const colOther = findColumn(cols, ['OTHER', 'OTHE', 'OTHER_PAY', 'MISC_PAY']);
+  const colOnAccount = findColumn(cols, ['ON_ACCOUNT', 'ON_ACCOUN', 'ON_ACCT']);
+  const colToAccount = findColumn(cols, ['TO_ACCOUNT', 'TO_ACCOUN', 'TO_ACCT']);
+  const colDeposit = findColumn(cols, ['DEPOSIT', 'DEP_AMT']);
+  const colSite = findColumn(cols, ['SITE', 'STORE', 'STATION', 'REG']);
+  const colLastInv = findColumn(cols, ['LASTINV', 'LAST_INV', 'ENDINV', 'END_INV']);
+  const colOpenTime = findColumn(cols, ['OPEN_TIME', 'OPENTIME', 'OPEN']);
+  const colCloseTime = findColumn(cols, ['CLOSE_TIME', 'CLOSETIME', 'CLOS_TIME', 'CLOSE', 'CLOS']);
+
+  const records: EodRecord[] = [];
+
+  for (let i = 0; i < table.rows.length; i++) {
+    const row = table.rows[i];
+    const rowIndex = startRowIndex + i;
+    const date = asDate(mapping.date ? row[mapping.date] : '');
+    const rawFirstInv = mapping.firstInvoiceNo ? row[mapping.firstInvoiceNo] : '';
+    const firstInvNum = asNumber(rawFirstInv);
+    const firstInvoiceNo =
+      typeof rawFirstInv === 'number'
+        ? firstInvNum > 0
+          ? String(Math.round(firstInvNum))
+          : ''
+        : asString(rawFirstInv, 48).replace(/\.0+$/, '');
+    const rawLastInv = colLastInv ? row[colLastInv] : '';
+    const lastInvNum = asNumber(rawLastInv);
+    const lastInvoiceNo =
+      typeof rawLastInv === 'number'
+        ? lastInvNum > 0
+          ? String(Math.round(lastInvNum))
+          : ''
+        : asString(rawLastInv, 48).replace(/\.0+$/, '');
+
+    const invoiceCount = Math.max(0, Math.round(mapping.invoiceCount ? asNumber(row[mapping.invoiceCount]) : 0));
+    const sales = Number((mapping.sales ? asNumber(row[mapping.sales]) : 0).toFixed(2));
+    const tax1 = Number((colTax1 ? asNumber(row[colTax1]) : 0).toFixed(2));
+    const tax2 = Number((colTax2 ? asNumber(row[colTax2]) : 0).toFixed(2));
+    const tax3 = Number((colTax3 ? asNumber(row[colTax3]) : 0).toFixed(2));
+    const tax4 = Number((colTax4 ? asNumber(row[colTax4]) : 0).toFixed(2));
+    const totalTax = Number((tax1 + tax2 + tax3 + tax4).toFixed(2));
+    const rawTotal = Number((mapping.total ? asNumber(row[mapping.total]) : 0).toFixed(2));
+    const total = rawTotal !== 0 ? rawTotal : Number((sales + totalTax).toFixed(2));
+    const cogs = Number((mapping.cogs ? asNumber(row[mapping.cogs]) : 0).toFixed(2));
+    const units = Number((mapping.units ? asNumber(row[mapping.units]) : 0).toFixed(3));
+    const unitsReturned = Number((colUnitsRet ? asNumber(row[colUnitsRet]) : 0).toFixed(3));
+    const returns = Number((colReturns ? asNumber(row[colReturns]) : 0).toFixed(2));
+
+    const cash = Number((mapping.cash ? asNumber(row[mapping.cash]) : 0).toFixed(2));
+    const check = Number((mapping.check ? asNumber(row[mapping.check]) : 0).toFixed(2));
+    const mcVisa = Number((mapping.mcVisa ? asNumber(row[mapping.mcVisa]) : 0).toFixed(2));
+    const amex = Number((mapping.amex ? asNumber(row[mapping.amex]) : 0).toFixed(2));
+    const discover = Number((mapping.discover ? asNumber(row[mapping.discover]) : 0).toFixed(2));
+    const debit = Number((mapping.debit ? asNumber(row[mapping.debit]) : 0).toFixed(2));
+    const charge = Number((colCharge ? asNumber(row[colCharge]) : 0).toFixed(2));
+    const coupon = Number((colCoupon ? asNumber(row[colCoupon]) : 0).toFixed(2));
+    const ebt = Number((colEbt ? asNumber(row[colEbt]) : 0).toFixed(2));
+    const other = Number((colOther ? asNumber(row[colOther]) : 0).toFixed(2));
+    const onAccount = Number((colOnAccount ? asNumber(row[colOnAccount]) : 0).toFixed(2));
+    const toAccount = Number((colToAccount ? asNumber(row[colToAccount]) : 0).toFixed(2));
+    const deposit = Number((colDeposit ? asNumber(row[colDeposit]) : 0).toFixed(2));
+
+    const workers = asString(mapping.workers ? row[mapping.workers] : '', 120);
+    const notes = asString(mapping.notes ? row[mapping.notes] : '', 200);
+    const site = asString(colSite ? row[colSite] : '', 24);
+    const rawOpen = colOpenTime ? row[colOpenTime] : '';
+    const rawClose = colCloseTime ? row[colCloseTime] : '';
+    const openTime =
+      rawOpen !== null && rawOpen !== undefined ? parseDbfTimeString(String(rawOpen)) : '';
+    const closeTime =
+      rawClose !== null && rawClose !== undefined ? parseDbfTimeString(String(rawClose)) : '';
+
+    // Skip blank / empty padding rows that MicroBiz occasionally appends to eod.dbf
+    if (
+      !date &&
+      !firstInvoiceNo &&
+      invoiceCount === 0 &&
+      sales === 0 &&
+      total === 0 &&
+      units === 0 &&
+      cash === 0 &&
+      mcVisa === 0
+    ) {
+      continue;
+    }
+
+    records.push({
+      id: `eod_${rowIndex}_${date || 'nodate'}_${firstInvoiceNo || '0'}`,
+      rowIndex,
+      date,
+      firstInvoiceNo,
+      ...(lastInvoiceNo ? { lastInvoiceNo } : {}),
+      invoiceCount,
+      sales,
+      tax1,
+      tax2,
+      tax3,
+      tax4,
+      totalTax,
+      total,
+      cogs,
+      units,
+      unitsReturned,
+      returns,
+      cash,
+      check,
+      mcVisa,
+      amex,
+      discover,
+      debit,
+      charge,
+      coupon,
+      ebt,
+      other,
+      onAccount,
+      toAccount,
+      deposit,
+      workers,
+      notes,
+      site,
+      ...(openTime ? { openTime } : {}),
+      ...(closeTime ? { closeTime } : {}),
     });
   }
 

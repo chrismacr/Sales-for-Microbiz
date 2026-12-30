@@ -159,6 +159,44 @@ export interface MovementRecord {
   note: string;
 }
 
+export interface EodRecord {
+  id: string;
+  rowIndex: number;
+  date: string; // YYYY-MM-DD (EOD closeout date)
+  firstInvoiceNo: string; // FIRSTINV — starting invoice # for this EOD closeout
+  lastInvoiceNo?: string; // Optional explicit ending invoice # if present in DBF
+  invoiceCount: number; // NO_INV — number of invoices in this EOD
+  sales: number; // SALES — net sales
+  tax1: number;
+  tax2: number;
+  tax3: number;
+  tax4: number;
+  totalTax: number;
+  total: number; // TOTAL — gross total
+  cogs: number; // COG — cost of goods sold
+  units: number; // UNITS — units sold
+  unitsReturned: number; // UNITS_RET — units returned
+  returns: number; // RETURNS — $ returns
+  cash: number;
+  check: number;
+  mcVisa: number;
+  amex: number;
+  discover: number;
+  debit: number;
+  charge: number;
+  coupon: number;
+  ebt: number;
+  other: number;
+  onAccount: number;
+  toAccount: number;
+  deposit: number;
+  workers: string;
+  notes: string;
+  site: string;
+  openTime?: string;
+  closeTime?: string;
+}
+
 export interface ProductFieldMapping {
   sku: string;
   name: string;
@@ -202,6 +240,24 @@ export interface PoHiFieldMapping {
   note: string;
 }
 
+export interface EodFieldMapping {
+  date: string;
+  firstInvoiceNo: string;
+  invoiceCount: string;
+  sales: string;
+  total: string;
+  cogs: string;
+  units: string;
+  cash: string;
+  mcVisa: string;
+  debit: string;
+  amex: string;
+  discover: string;
+  check: string;
+  workers: string;
+  notes: string;
+}
+
 export interface DbfIncrementalWatermark {
   headerLength: number;
   recordLength: number;
@@ -230,6 +286,7 @@ export interface UserPreferences {
   productMapping: ProductFieldMapping;
   invoiceMapping: InvoiceFieldMapping;
   poHiMapping: PoHiFieldMapping;
+  eodMapping: EodFieldMapping;
   vendorTypes: Record<string, VendorType>;
   vendorNames: Record<string, string>;
   productOverrides: Record<string, ProductOverride>;
@@ -249,6 +306,7 @@ export interface InventorySnapshotMeta {
   productFileMeta: DbfFileMeta;
   invoiceFileMeta: DbfFileMeta;
   poHiFileMeta: DbfFileMeta;
+  eodFileMeta?: DbfFileMeta;
   productChunkCount: number;
   salesChunkCount: number;
   movementChunkCount: number;
@@ -269,6 +327,7 @@ export interface SyncLogEntry {
   productRows: number;
   invoiceRows: number;
   poHiRows: number;
+  eodRows?: number;
   durationMs: number;
   message: string;
   createdAtIso: string;
@@ -370,4 +429,22 @@ export const DEFAULT_POHI_MAPPING: PoHiFieldMapping = {
   vendorId: '',
   source: '',
   note: '',
+};
+
+export const DEFAULT_EOD_MAPPING: EodFieldMapping = {
+  date: '',
+  firstInvoiceNo: '',
+  invoiceCount: '',
+  sales: '',
+  total: '',
+  cogs: '',
+  units: '',
+  cash: '',
+  mcVisa: '',
+  debit: '',
+  amex: '',
+  discover: '',
+  check: '',
+  workers: '',
+  notes: '',
 };

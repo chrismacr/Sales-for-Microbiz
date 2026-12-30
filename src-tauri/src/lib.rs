@@ -42,6 +42,7 @@ pub struct DesktopDbfReadResult {
     pub product: Option<DesktopDbfPayloadB64>,
     pub invoice: Option<DesktopDbfPayloadB64>,
     pub po_hi: Option<DesktopDbfPayloadB64>,
+    pub eod: Option<DesktopDbfPayloadB64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,6 +66,8 @@ pub struct IncrementalDbfReadHints {
     pub product: Option<PrevDbfSyncHint>,
     pub invoice: Option<PrevDbfSyncHint>,
     pub po_hi: Option<PrevDbfSyncHint>,
+    #[serde(default)]
+    pub eod: Option<PrevDbfSyncHint>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,6 +92,7 @@ pub struct DesktopIncrementalDbfReadResult {
     pub product: Option<DesktopIncrementalDbfPayload>,
     pub invoice: Option<DesktopIncrementalDbfPayload>,
     pub po_hi: Option<DesktopIncrementalDbfPayload>,
+    pub eod: Option<DesktopIncrementalDbfPayload>,
 }
 
 struct DbfEntry {
@@ -413,6 +417,7 @@ async fn read_dbf_files(folder_path: String) -> Result<DesktopDbfReadResult, Str
         let invoice_entry = match_dbf(&dbfs, &["invoice.dbf", "invoices.dbf"], Some("invoice"));
         let po_hi_entry = match_dbf(&dbfs, &["po_hi.dbf", "pohi.dbf", "po-hi.dbf"], Some("po_hi"))
             .or_else(|| match_dbf(&dbfs, &[], Some("pohi")));
+        let eod_entry = match_dbf(&dbfs, &["eod.dbf", "eod_hi.dbf", "closeout.dbf"], None);
 
         Ok(DesktopDbfReadResult {
             folder_path: resolved_dir.to_string_lossy().into_owned(),
@@ -420,6 +425,7 @@ async fn read_dbf_files(folder_path: String) -> Result<DesktopDbfReadResult, Str
             product: read_dbf_entry(product_entry)?,
             invoice: read_dbf_entry(invoice_entry)?,
             po_hi: read_dbf_entry(po_hi_entry)?,
+            eod: read_dbf_entry(eod_entry)?,
         })
     })
     .await
@@ -437,6 +443,7 @@ async fn read_dbf_files_incremental(
         let invoice_entry = match_dbf(&dbfs, &["invoice.dbf", "invoices.dbf"], Some("invoice"));
         let po_hi_entry = match_dbf(&dbfs, &["po_hi.dbf", "pohi.dbf", "po-hi.dbf"], Some("po_hi"))
             .or_else(|| match_dbf(&dbfs, &[], Some("pohi")));
+        let eod_entry = match_dbf(&dbfs, &["eod.dbf", "eod_hi.dbf", "closeout.dbf"], None);
 
         Ok(DesktopIncrementalDbfReadResult {
             folder_path: resolved_dir.to_string_lossy().into_owned(),
@@ -456,6 +463,12 @@ async fn read_dbf_files_incremental(
             po_hi: read_dbf_entry_incremental(
                 po_hi_entry,
                 hints.po_hi.as_ref(),
+                true,
+                hints.force_full,
+            )?,
+            eod: read_dbf_entry_incremental(
+                eod_entry,
+                hints.eod.as_ref(),
                 true,
                 hints.force_full,
             )?,
