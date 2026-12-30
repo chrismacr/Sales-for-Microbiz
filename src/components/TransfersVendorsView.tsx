@@ -36,6 +36,7 @@ interface TransfersVendorsViewProps {
   onChangeVendorType: (vendorIdOrKey: string, nextType: VendorType) => void;
   onChangeVendorName: (vendorIdOrKey: string, nextName: string) => void;
   onAddVendor: (vendorId: string, vendorName: string, vendorType: VendorType) => void;
+  onSelectProductSku?: (sku: string) => void;
   onGoToSync: () => void;
   onNotify: (msg: string) => void;
 }
@@ -96,6 +97,7 @@ export function TransfersVendorsView({
   onChangeVendorType,
   onChangeVendorName,
   onAddVendor,
+  onSelectProductSku,
   onGoToSync,
   onNotify,
 }: TransfersVendorsViewProps) {
@@ -975,7 +977,17 @@ export function TransfersVendorsView({
                           </select>
                         </td>
                         <td className="py-2.5 px-4 max-w-[240px]">
-                          <div className="font-medium text-slate-900 truncate">{m.name}</div>
+                          {onSelectProductSku && m.sku ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectProductSku(m.sku)}
+                              className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                            >
+                              {m.name}
+                            </button>
+                          ) : (
+                            <div className="font-medium text-slate-900 truncate">{m.name}</div>
+                          )}
                           <div className="font-mono text-xs text-slate-500">{m.sku}</div>
                         </td>
                         <td
@@ -1158,7 +1170,17 @@ export function TransfersVendorsView({
                     {lossReportData.byProduct.map((row) => (
                       <tr key={`${row.sku}-${row.name}`} className="hover:bg-slate-50">
                         <td className="py-2.5 px-4 max-w-[320px]">
-                          <div className="font-medium text-slate-900 truncate">{row.name}</div>
+                          {onSelectProductSku && row.sku ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectProductSku(row.sku)}
+                              className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                            >
+                              {row.name}
+                            </button>
+                          ) : (
+                            <div className="font-medium text-slate-900 truncate">{row.name}</div>
+                          )}
                           <div className="font-mono text-xs text-slate-500">{row.sku}</div>
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
@@ -1206,7 +1228,17 @@ export function TransfersVendorsView({
                           {getMovementVendorName(m)}
                         </td>
                         <td className="py-2.5 px-3 max-w-[260px]">
-                          <div className="font-medium text-slate-900 truncate">{m.name}</div>
+                          {onSelectProductSku && m.sku ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectProductSku(m.sku)}
+                              className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                            >
+                              {m.name}
+                            </button>
+                          ) : (
+                            <div className="font-medium text-slate-900 truncate">{m.name}</div>
+                          )}
                           <div className="font-mono text-xs text-slate-500">{m.sku}</div>
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">

@@ -43,6 +43,7 @@ interface SalesEodReportProps {
   products: ProductRecord[];
   skuLinks: Record<string, string>;
   vendorNames: Record<string, string>;
+  onSelectProductSku?: (sku: string) => void;
   onGoToSync: () => void;
   onNotify: (msg: string) => void;
 }
@@ -54,6 +55,7 @@ export function SalesEodReport({
   products,
   skuLinks,
   vendorNames,
+  onSelectProductSku,
   onGoToSync,
   onNotify,
 }: SalesEodReportProps) {
@@ -903,8 +905,20 @@ export function SalesEodReport({
                         <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">
                           {row.sku}
                         </td>
-                        <td className="py-2 px-3 font-medium text-slate-900 max-w-[260px] truncate">
-                          {row.name}
+                        <td className="py-2 px-3 max-w-[260px]">
+                          {onSelectProductSku ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectProductSku(row.sku)}
+                              className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                            >
+                              {row.name}
+                            </button>
+                          ) : (
+                            <span className="font-medium text-slate-900 truncate block">
+                              {row.name}
+                            </span>
+                          )}
                         </td>
                         <td className="py-2 px-3 text-slate-600 whitespace-nowrap">
                           {row.category}
@@ -1207,7 +1221,27 @@ export function SalesEodReport({
                       </td>
                       <td className="py-2 px-3 text-slate-700 whitespace-nowrap">{inv.clerk}</td>
                       <td className="py-2 px-3 text-slate-600 max-w-[320px] truncate">
-                        {inv.itemsPreview}
+                        {onSelectProductSku && inv.itemsPreviewEntries?.length > 0 ? (
+                          <span className="truncate block">
+                            {inv.itemsPreviewEntries.map((entry, eIdx) => (
+                              <span key={`${entry.sku}-${eIdx}`}>
+                                {eIdx > 0 ? ', ' : ''}
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectProductSku(entry.sku)}
+                                  className="text-slate-700 hover:text-blue-700 hover:underline cursor-pointer"
+                                >
+                                  {entry.name}
+                                </button>
+                              </span>
+                            ))}
+                            {inv.lineCount > inv.itemsPreviewEntries.length
+                              ? ` +${inv.lineCount - inv.itemsPreviewEntries.length} more`
+                              : ''}
+                          </span>
+                        ) : (
+                          inv.itemsPreview
+                        )}
                       </td>
                       <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-800">
                         {formatNumber(inv.units, 1)}

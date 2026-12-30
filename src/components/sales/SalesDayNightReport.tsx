@@ -47,6 +47,7 @@ interface SalesDayNightReportProps {
   sortBy: DayNightSortField;
   sortDir: 'asc' | 'desc';
   onToggleSort: (field: DayNightSortField) => void;
+  onSelectProductSku?: (sku: string) => void;
   onGoToSync?: () => void;
 }
 
@@ -64,6 +65,7 @@ export function SalesDayNightReport({
   sortBy,
   sortDir,
   onToggleSort,
+  onSelectProductSku,
   onGoToSync,
 }: SalesDayNightReportProps) {
   const sortArrow = (field: DayNightSortField) => {
@@ -502,7 +504,17 @@ export function SalesDayNightReport({
                 rows.slice(0, 200).map((r) => (
                   <tr key={r.key} className="hover:bg-slate-50">
                     <td className="py-2.5 px-4 max-w-[260px]">
-                      <div className="font-medium text-slate-900 truncate">{r.label}</div>
+                      {groupBy === 'sku' && r.sku && onSelectProductSku ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectProductSku(r.sku!)}
+                          className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                        >
+                          {r.label}
+                        </button>
+                      ) : (
+                        <div className="font-medium text-slate-900 truncate">{r.label}</div>
+                      )}
                       {groupBy === 'sku' && (
                         <div className="text-[11px] text-slate-500 truncate">
                           <span className="font-mono text-slate-600">{r.sku}</span>

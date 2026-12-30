@@ -20,6 +20,7 @@ import {
 } from './analytics';
 import type { EodDetailReport } from './eod';
 import type { EvaluatedDeal, PromotionsReportBundle } from './promotions';
+import type { TrendingReportSummary, TrendingSkuRow } from './salesTrend';
 import { VENDOR_TYPE_META, type EnrichedSkuItem, type MovementRecord, type SalesRecord } from '../types/inventory';
 
 function escapeCsvCell(val: string | number | null | undefined): string {
@@ -321,6 +322,8 @@ export function exportStockCsv(
     'Status',
     'ABC Tier',
     'On Hand',
+    'Minimum Stock',
+    'Shelf Capacity',
     'Reorder Point',
     'Case Size',
     'Unit Cost',
@@ -342,6 +345,8 @@ export function exportStockCsv(
     item.stockHealth,
     item.abcTier,
     item.onHand,
+    item.minStock ?? '',
+    item.shelfCapacity ?? '',
     item.reorderPoint,
     normalizeCaseSize(item.caseSize),
     item.unitCost.toFixed(2),
@@ -2033,5 +2038,129 @@ export function exportEodReportPdf(report: EodDetailReport): void {
 
   pdf.save(`sales_for_microbiz_eod_${slug}.pdf`);
 }
+
+function trendDirectionLabel(direction: TrendingSkuRow['direction']): string {
+  switch (direction) {
+    case 'up':
+      return 'Trending Up';
+    case 'down':
+      return 'Trending Down';
+    case 'flat':
+      return 'Flat';
+    default:
+      return 'No Sales';
+  }
+}
+
+export function exportTrendingReportCsv(
+  rows: TrendingSkuRow[],
+  summary: TrendingReportSummary,
+  filterLabel: string
+): void {
+  const headers = [
+    'Trend',
+    'Change %',
+    'SKU',
+    'Item Name',
+    'Category',
+    'Liquor Type',
+    'Vendor',
+    `${summary.priorLabel} Units`,
+    `${summary.recentLabel} Units`,
+    'Unit Change',
+    `${summary.priorLabel} Revenue`,
+    `${summary.recentLabel} Revenue`,
+    'Revenue Change',
+    'On Hand',
+  ];
+
+  const csvRows = rows.map((r) => [
+    trendDirectionLabel(r.direction),
+    r.changePct !== null ? `${r.changePct > 0 ? '+' : ''}${r.changePct.toFixed(1)}%` : '',
+    r.item.sku,
+    r.item.name,
+    r.item.category || 'Uncategorized',
+    r.item.liquorType || 'Unassigned',
+    r.item.vendor,
+    r.priorUnits,
+    r.recentUnits,
+    r.deltaUnits,
+    r.priorRevenue.toFixed(2),
+    r.recentRevenue.toFixed(2),
+    r.deltaRevenue.toFixed(2),
+    r.item.onHand,
+  ]);
+
+  exportCsv(
+    headers,
+    csvRows,
+    `sales_for_microbiz_trending_${sanitizeFileSlug(summary.periodDescription)}_${sanitizeFileSlug(filterLabel)}.csv`
+  );
+}
+
+export function exportTrendingReportPdf(
+  rows: TrendingSkuRow[],
+  summary: TrendingReportSummary,
+  filterLabel: string
+): void {
+  const subtitle = `${summary.periodDescription}${summary.anchorDate ? ` (ending ${summary.anchorDate})` : ''} · ${filterLabel} · ${rows.length.toLocaleString()} items`;
+
+  const pdf = initPdfDocument('Sales Trending Report', subtitle, [
+    { label: 'Trending Up', value: `${summary.upCount.toLocaleString()} SKUs` },
+    { label: 'Trending Down', value: `${summary.downCount.toLocaleString()} SKUs` },
+    { label: 'Flat / Steady', value: `${summary.flatCount.toLocaleString()} SKUs` },
+    {
+      label: 'Net Rev Change',
+      value: `${summary.netDeltaRevenue >= 0 ? '+' : ''}${formatCurrency(summary.netDeltaRevenue)}`,
+    },
+  ]);
+
+  autoTable(pdf, {
+    startY: 130,
+    head: [
+      [
+        'Trend',
+        'Chg %',
+        'SKU',
+        'Item Name',
+        'Category',
+        summary.priorLabel,
+        summary.recentLabel,
+        'Unit Δ',
+        'Rev Δ',
+        'On Hand',
+      ],
+    ],
+    body: rows.slice(0, 200).map((r) => [
+      trendDirectionLabel(r.direction),
+      r.changePct !== null ? `${r.changePct > 0 ? '+' : ''}${r.changePct.toFixed(1)}%` : '—',
+      r.item.sku,
+      r.item.name.slice(0, 30),
+      (r.item.category || 'Uncategorized').slice(0, 16),
+      formatNumber(r.priorUnits, 1),
+      formatNumber(r.recentUnits, 1),
+      `${r.deltaUnits > 0 ? '+' : ''}${formatNumber(r.deltaUnits, 1)}`,
+      `${r.deltaRevenue >= 0 ? '+' : ''}${formatCurrency(r.deltaRevenue)}`,
+      formatNumber(r.item.onHand, 1),
+    ]),
+    styles: { fontSize: 7.4, cellPadding: 3.6, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [29, 78, 216], textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      1: { halign: 'right' },
+      5: { halign: 'right' },
+      6: { halign: 'right', fontStyle: 'bold' },
+      7: { halign: 'right', fontStyle: 'bold' },
+      8: { halign: 'right', fontStyle: 'bold' },
+      9: { halign: 'right' },
+    },
+    margin: { left: 36, right: 36 },
+  });
+
+  pdf.save(
+    `sales_for_microbiz_trending_${sanitizeFileSlug(summary.periodDescription)}_${sanitizeFileSlug(filterLabel)}.pdf`
+  );
+}
+
 
 

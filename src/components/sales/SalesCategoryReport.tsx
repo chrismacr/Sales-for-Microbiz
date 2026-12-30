@@ -46,6 +46,7 @@ interface SalesCategoryReportProps {
   onToggleSort: (field: CategorySortField) => void;
   onExportGroupItemsCsv: (groupLabel: string, items: EnrichedSkuItem[]) => void;
   onExportGroupItemsPdf: (groupLabel: string, items: EnrichedSkuItem[]) => void;
+  onSelectProductSku?: (sku: string) => void;
   onResetDates?: () => void;
 }
 
@@ -64,6 +65,7 @@ export function SalesCategoryReport({
   onToggleSort,
   onExportGroupItemsCsv,
   onExportGroupItemsPdf,
+  onSelectProductSku,
   onResetDates,
 }: SalesCategoryReportProps) {
   const [chartMetric, setChartMetric] = useState<'units' | 'revenue'>('units');
@@ -828,8 +830,20 @@ export function SalesCategoryReport({
                             <td className="py-2.5 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
                               {item.sku}
                             </td>
-                            <td className="py-2.5 px-4 font-medium text-slate-900 max-w-xs truncate">
-                              {item.name}
+                            <td className="py-2.5 px-4 max-w-xs">
+                              {onSelectProductSku ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectProductSku(item.sku)}
+                                  className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                                >
+                                  {item.name}
+                                </button>
+                              ) : (
+                                <span className="font-medium text-slate-900 truncate block">
+                                  {item.name}
+                                </span>
+                              )}
                             </td>
                             <td className="py-2.5 px-4 text-xs text-slate-600 whitespace-nowrap">
                               {secondaryGroup}

@@ -35,6 +35,7 @@ interface SalesVendorReportProps {
   sortBy: VendorSortField;
   sortDir: 'asc' | 'desc';
   onToggleSort: (field: VendorSortField) => void;
+  onSelectProductSku?: (sku: string) => void;
   onResetDates?: () => void;
 }
 
@@ -47,6 +48,7 @@ export function SalesVendorReport({
   sortBy,
   sortDir,
   onToggleSort,
+  onSelectProductSku,
   onResetDates,
 }: SalesVendorReportProps) {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -385,7 +387,19 @@ export function SalesVendorReport({
                                   >
                                     <div className="min-w-0 flex items-center gap-2.5">
                                       <span className="font-mono text-slate-500 shrink-0">{sku.sku}</span>
-                                      <span className="font-medium text-slate-800 truncate">{sku.name}</span>
+                                      {onSelectProductSku ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => onSelectProductSku(sku.sku)}
+                                          className="font-medium text-slate-800 hover:text-blue-700 hover:underline text-left truncate cursor-pointer"
+                                        >
+                                          {sku.name}
+                                        </button>
+                                      ) : (
+                                        <span className="font-medium text-slate-800 truncate">
+                                          {sku.name}
+                                        </span>
+                                      )}
                                       {sku.liquorType && (
                                         <span className="text-slate-400 shrink-0 hidden sm:inline">
                                           · {sku.liquorType}

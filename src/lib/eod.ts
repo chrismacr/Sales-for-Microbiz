@@ -77,6 +77,7 @@ export interface EodInvoiceRow {
   cogs: number;
   grossProfit: number;
   itemsPreview: string;
+  itemsPreviewEntries: Array<{ sku: string; name: string }>;
 }
 
 export interface EodShiftMetrics {
@@ -624,6 +625,7 @@ export function buildEodDetailReport(params: {
       revenue: number;
       cogs: number;
       itemNames: string[];
+      itemEntries: Array<{ sku: string; name: string }>;
     }
   >();
 
@@ -747,6 +749,7 @@ export function buildEodDetailReport(params: {
         revenue: 0,
         cogs: 0,
         itemNames: [],
+        itemEntries: [],
       };
       invAcc.set(invKey, iRow);
     }
@@ -757,6 +760,7 @@ export function buildEodDetailReport(params: {
     if (!iRow.time && line.time) iRow.time = line.time;
     if (iRow.itemNames.length < 3) {
       iRow.itemNames.push(displayName);
+      iRow.itemEntries.push({ sku: displaySku, name: displayName });
     }
   }
 
@@ -880,6 +884,7 @@ export function buildEodDetailReport(params: {
         r.lineCount > 3
           ? `${r.itemNames.join(', ')} +${r.lineCount - 3} more`
           : r.itemNames.join(', '),
+      itemsPreviewEntries: r.itemEntries,
     }))
     .sort((a, b) => {
       const an = extractInvoiceNumber(a.invoiceNo);

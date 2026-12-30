@@ -166,7 +166,7 @@ export const ItemCostHistoryPanel: React.FC<ItemCostHistoryPanelProps> = ({
           {/* Trend chart when >= 2 points */}
           {chartData.length >= 2 && (
             <div className="px-3 pt-3 pb-2 border-b border-slate-100">
-              <div className="h-36 w-full">
+              <div className="h-44 sm:h-48 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={chartData} margin={{ top: 6, right: 8, left: -12, bottom: 0 }}>
                     <defs>

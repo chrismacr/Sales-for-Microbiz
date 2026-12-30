@@ -153,6 +153,12 @@ function sanitizeProductOverrides(
     if (typeof v.reorderPoint === 'number' && Number.isFinite(v.reorderPoint) && v.reorderPoint >= 0) {
       item.reorderPoint = Number(v.reorderPoint.toFixed(2));
     }
+    if (typeof v.minStock === 'number' && Number.isFinite(v.minStock) && v.minStock >= 0) {
+      item.minStock = Number(v.minStock.toFixed(2));
+    }
+    if (typeof v.shelfCapacity === 'number' && Number.isFinite(v.shelfCapacity) && v.shelfCapacity >= 0) {
+      item.shelfCapacity = Number(v.shelfCapacity.toFixed(2));
+    }
     if (typeof v.caseSize === 'number' && Number.isFinite(v.caseSize) && v.caseSize >= 1) {
       item.caseSize = Math.max(1, Math.round(v.caseSize));
     }

@@ -11,6 +11,7 @@ import type {
   StockHealth,
   VendorType,
 } from '../types/inventory';
+import { computeBulkSalesTrends } from './salesTrend';
 
 export function normalizeSkuKey(sku: string): string {
   return sku.trim().toUpperCase();
@@ -140,6 +141,8 @@ export function applyProductOverrides(
       retailPrice: ov.retailPrice !== undefined ? ov.retailPrice : p.retailPrice,
       nightPrice: ov.nightPrice !== undefined ? ov.nightPrice : baseNightPrice,
       reorderPoint: ov.reorderPoint !== undefined ? ov.reorderPoint : p.reorderPoint,
+      minStock: ov.minStock !== undefined ? ov.minStock : p.minStock,
+      shelfCapacity: ov.shelfCapacity !== undefined ? ov.shelfCapacity : p.shelfCapacity,
       caseSize: ov.caseSize !== undefined ? normalizeCaseSize(ov.caseSize) : baseCaseSize,
       upc: ov.upc !== undefined ? ov.upc : p.upc,
       alternateSkus: ov.alternateSkus !== undefined ? ov.alternateSkus : (p.alternateSkus ?? []),
@@ -450,11 +453,18 @@ export function resolveSales24hWindowLabel(
 export function computeStockHealth(
   onHand: number,
   reorderPoint: number,
-  defaultLowStockThreshold: number
+  defaultLowStockThreshold: number,
+  minStock?: number
 ): StockHealth {
   if (onHand < 0) return 'negative';
   if (onHand === 0) return 'out_of_stock';
-  const threshold = reorderPoint > 0 ? reorderPoint : defaultLowStockThreshold;
+  const effectiveMin = typeof minStock === 'number' && minStock > 0 ? minStock : 0;
+  const threshold =
+    effectiveMin > 0
+      ? effectiveMin
+      : reorderPoint > 0
+        ? reorderPoint
+        : defaultLowStockThreshold;
   if (onHand <= threshold) return 'low_stock';
   return 'in_stock';
 }
@@ -462,6 +472,7 @@ export function computeStockHealth(
 export function buildEnrichedInventory(params: {
   products: ProductRecord[];
   sales: SalesRecord[];
+  trendSales?: SalesRecord[];
   movements: MovementRecord[];
   vendorLookupMovements?: MovementRecord[];
   vendorTypes?: Record<string, VendorType>;
@@ -477,6 +488,7 @@ export function buildEnrichedInventory(params: {
   const {
     products,
     sales,
+    trendSales,
     movements,
     vendorLookupMovements,
     vendorTypes = {},
@@ -718,6 +730,16 @@ export function buildEnrichedInventory(params: {
     }
   }
 
+  // Pre-compute bulk recent-vs-prior sales trends across synced sales (single linear pass)
+  const { trendsBySku, windowDays: defaultTrendWindowDays } = computeBulkSalesTrends(
+    trendSales ?? sales,
+    (rawSku) => {
+      const rk = normalizeSkuKey(rawSku);
+      const mapped = aliasMap.get(rk);
+      return mapped && skuMap.has(mapped) ? mapped : rk;
+    }
+  );
+
   const rawItems: EnrichedSkuItem[] = [];
   let totalRevenue = 0;
 
@@ -735,6 +757,7 @@ export function buildEnrichedInventory(params: {
       deptTransferOutCost: 0,
     };
     const vb = vendorBackfill.get(key);
+    const trend = trendsBySku.get(key);
 
     const existingVendorId = String(prod.vendorId ?? '').trim();
     const existingVendor = String(prod.vendor ?? '').trim();
@@ -785,7 +808,7 @@ export function buildEnrichedInventory(params: {
       linkedItems: linkedByPrimary.get(key) ?? [],
       inventoryValue: Number(inventoryValue.toFixed(2)),
       marginPct: Number(marginPct.toFixed(1)),
-      stockHealth: computeStockHealth(prod.onHand, prod.reorderPoint, lowStockThreshold),
+      stockHealth: computeStockHealth(prod.onHand, prod.reorderPoint, lowStockThreshold, prod.minStock),
       salesUnits: Number(s.units.toFixed(2)),
       salesRevenue: Number(s.revenue.toFixed(2)),
       salesCogs: Number(effectiveCogs.toFixed(2)),
@@ -801,6 +824,11 @@ export function buildEnrichedInventory(params: {
       cumulativeRevenuePct: 100,
       turnoverRate: Number(turnoverRate.toFixed(2)),
       daysOnHand,
+      salesTrend: trend?.direction ?? 'none',
+      salesTrendPct: trend?.changePct ?? null,
+      salesTrendRecentUnits: trend?.recentUnits ?? 0,
+      salesTrendPriorUnits: trend?.priorUnits ?? 0,
+      salesTrendWindowDays: trend?.windowDays ?? defaultTrendWindowDays,
     });
   }
 
@@ -1008,7 +1036,11 @@ export function buildOrderSuggestions(params: {
       : dailySalesRate;
 
     const velocityTarget = dailyDemand > 0 ? Math.ceil(dailyDemand * totalCoverDays) : 0;
-    const parTarget = item.reorderPoint > 0 ? Math.ceil(item.reorderPoint) : 0;
+    const configuredMin = Math.max(
+      typeof item.minStock === 'number' && item.minStock > 0 ? item.minStock : 0,
+      item.reorderPoint > 0 ? item.reorderPoint : 0
+    );
+    const parTarget = configuredMin > 0 ? Math.ceil(configuredMin) : 0;
     const targetStock = Math.max(velocityTarget, parTarget);
 
     // Also flag negative/out-of-stock items that had reorder point or demand, or negative stock needing replenishment
@@ -1041,7 +1073,9 @@ export function buildOrderSuggestions(params: {
       reason =
         daysUntilStockout !== null
           ? `~${daysUntilStockout}d of stock left`
-          : 'At or below reorder point';
+          : typeof item.minStock === 'number' && item.minStock > 0 && item.onHand <= item.minStock
+            ? 'At or below minimum stock'
+            : 'At or below reorder point';
     }
 
     suggestions.push({

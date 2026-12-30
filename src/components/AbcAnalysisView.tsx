@@ -52,6 +52,7 @@ interface AbcAnalysisViewProps {
   periodDays: number;
   periodLabel: string;
   onSaveCutoffs: (classAMaxPct: number, classBMaxPct: number) => Promise<void>;
+  onSelectProductSku?: (sku: string) => void;
   onGoToSync: () => void;
   onNotify: (msg: string) => void;
 }
@@ -66,6 +67,7 @@ export function AbcAnalysisView({
   periodDays,
   periodLabel,
   onSaveCutoffs,
+  onSelectProductSku,
   onGoToSync,
   onNotify,
 }: AbcAnalysisViewProps) {
@@ -1167,7 +1169,17 @@ export function AbcAnalysisView({
                     {item.sku}
                   </td>
                   <td className="py-2.5 px-4 max-w-[240px]">
-                    <div className="font-medium text-slate-900 truncate">{item.name}</div>
+                    {onSelectProductSku ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectProductSku(item.sku)}
+                        className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                      >
+                        {item.name}
+                      </button>
+                    ) : (
+                      <div className="font-medium text-slate-900 truncate">{item.name}</div>
+                    )}
                   </td>
                   <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
                     {item.category || 'Uncategorized'}
@@ -1384,7 +1396,17 @@ export function AbcAnalysisView({
                     {activeReportMeta.items.map((item) => (
                       <tr key={item.sku} className="hover:bg-slate-50">
                         <td className="py-2.5 px-4 max-w-[300px]">
-                          <div className="font-medium text-slate-900 truncate">{item.name}</div>
+                          {onSelectProductSku ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectProductSku(item.sku)}
+                              className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                            >
+                              {item.name}
+                            </button>
+                          ) : (
+                            <div className="font-medium text-slate-900 truncate">{item.name}</div>
+                          )}
                           <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                             <span className="font-mono">{item.sku}</span>
                             {item.category && <span>· {item.category}</span>}

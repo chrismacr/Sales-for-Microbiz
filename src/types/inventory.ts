@@ -7,6 +7,7 @@ export type SyncStatus = 'success' | 'partial' | 'error';
 export type AbcTier = 'A' | 'B' | 'C';
 export type SaleShift = 'day' | 'night';
 export type StockHealth = 'in_stock' | 'low_stock' | 'out_of_stock' | 'negative';
+export type SalesTrendDirection = 'up' | 'down' | 'flat' | 'none';
 export type MovementDirection = 'received' | 'transfer_out';
 export type VendorType = 'supplier' | 'department' | 'breakage' | 'theft';
 
@@ -78,6 +79,8 @@ export interface ProductRecord {
   retailPrice: number; // Daytime Price
   nightPrice: number; // Nighttime Price (used for default calculations)
   reorderPoint: number;
+  minStock?: number;
+  shelfCapacity?: number;
   caseSize?: number;
   upc: string;
   alternateSkus?: string[];
@@ -96,6 +99,8 @@ export interface ProductOverride {
   retailPrice?: number;
   nightPrice?: number;
   reorderPoint?: number;
+  minStock?: number;
+  shelfCapacity?: number;
   caseSize?: number;
   upc?: string;
   alternateSkus?: string[];
@@ -362,6 +367,11 @@ export interface EnrichedSkuItem extends ProductRecord {
   cumulativeRevenuePct: number;
   turnoverRate: number; // annualized COGS / Inventory Value (or units ratio)
   daysOnHand: number | null;
+  salesTrend: SalesTrendDirection;
+  salesTrendPct: number | null;
+  salesTrendRecentUnits: number;
+  salesTrendPriorUnits: number;
+  salesTrendWindowDays: number;
 }
 
 export interface ParsedDbfTable {

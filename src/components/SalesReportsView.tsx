@@ -52,11 +52,17 @@ import {
   exportSlowMoversPdf,
   exportTimeComparisonCsv,
   exportTimeComparisonPdf,
+  exportTrendingReportCsv,
+  exportTrendingReportPdf,
   exportVendorSalesCsv,
   exportVendorSalesPdf,
 } from '../lib/exporters';
 import { buildEodWorkspaceIndex } from '../lib/eod';
 import { buildPromotionsReport } from '../lib/promotions';
+import {
+  buildTrendingReport,
+  type TrendingReportWindow,
+} from '../lib/salesTrend';
 import type {
   DateRangeFilter,
   DealPromotion,
@@ -90,9 +96,15 @@ import {
   type VendorSortField,
 } from './sales/SalesVendorReport';
 import { SalesPromotionsReport } from './sales/SalesPromotionsReport';
+import {
+  SalesTrendingReport,
+  type TrendingDirectionFilter,
+  type TrendingSortField,
+} from './sales/SalesTrendingReport';
 
 type SalesReportTab =
   | 'overview'
+  | 'trending'
   | 'eod'
   | 'dayNight'
   | 'categoryLiquor'
@@ -104,6 +116,7 @@ type SalesReportTab =
 
 const REPORT_TABS: { id: SalesReportTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
+  { id: 'trending', label: 'Trending' },
   { id: 'eod', label: 'End of Day' },
   { id: 'dayNight', label: 'Day vs Night' },
   { id: 'categoryLiquor', label: 'Category & Liquor' },
@@ -136,6 +149,7 @@ interface SalesReportsViewProps {
   periodLabel: string;
   onSavePromotion: (promo: DealPromotion) => Promise<void> | void;
   onDeletePromotion: (promoId: string) => Promise<void> | void;
+  onSelectProductSku?: (sku: string) => void;
   onGoToSync: () => void;
   onNotify: (msg: string) => void;
 }
@@ -162,6 +176,7 @@ export function SalesReportsView({
   periodLabel,
   onSavePromotion,
   onDeletePromotion,
+  onSelectProductSku,
   onGoToSync,
   onNotify,
 }: SalesReportsViewProps) {
@@ -230,6 +245,16 @@ export function SalesReportsView({
 
   // Promotions & Deals state
   const [minCostDropPct, setMinCostDropPct] = useState<number>(5);
+
+  // Trending tab state
+  const [trendingWindow, setTrendingWindow] = useState<TrendingReportWindow>('60d');
+  const [trendingDirection, setTrendingDirection] = useState<TrendingDirectionFilter>('active');
+  const [trendingCategoryFilter, setTrendingCategoryFilter] = useState<string>('ALL');
+  const [trendingLiquorFilter, setTrendingLiquorFilter] = useState<string>('ALL');
+  const [trendingVendorFilter, setTrendingVendorFilter] = useState<string>('ALL');
+  const [trendingSearch, setTrendingSearch] = useState('');
+  const [trendingSortBy, setTrendingSortBy] = useState<TrendingSortField>('deltaRevenue');
+  const [trendingSortDir, setTrendingSortDir] = useState<'asc' | 'desc'>('desc');
 
   const PAGE_SIZE = 60;
 
@@ -717,6 +742,167 @@ export function SalesReportsView({
     return buildEodWorkspaceIndex(eodRecords, allSales);
   }, [activeReport, eodRecords, allSales]);
 
+  // --- Trending tab derivations (lazy: computed only while Trending tab is active) ---
+  const trendingSummary = useMemo(() => {
+    if (activeReport !== 'trending') return null;
+    return buildTrendingReport({
+      items: enrichedItems,
+      sales: allSales,
+      window: trendingWindow,
+      skuLinks,
+      shiftFilter,
+      getShift: getSaleShift,
+    });
+  }, [activeReport, enrichedItems, allSales, trendingWindow, skuLinks, shiftFilter]);
+
+  const trendingCategoryOptions = useMemo(() => {
+    if (!trendingSummary) return [];
+    const set = new Set<string>();
+    for (const r of trendingSummary.rows) {
+      set.add(r.item.category || 'Uncategorized');
+    }
+    return [...set].sort(compareNatural);
+  }, [trendingSummary]);
+
+  const trendingLiquorOptions = useMemo(() => {
+    if (!trendingSummary) return [];
+    const set = new Set<string>();
+    for (const r of trendingSummary.rows) {
+      set.add(r.item.liquorType || 'Unassigned');
+    }
+    return [...set].sort(compareNatural);
+  }, [trendingSummary]);
+
+  const trendingVendorOptions = useMemo(() => {
+    if (!trendingSummary) return [];
+    const map = new Map<string, string>();
+    for (const r of trendingSummary.rows) {
+      const key = (r.item.vendorId || r.item.vendor || 'UNASSIGNED').toUpperCase();
+      if (!map.has(key)) {
+        const label =
+          r.item.vendorId && r.item.vendorId !== r.item.vendor
+            ? `${r.item.vendor} (${r.item.vendorId})`
+            : r.item.vendor || 'Unassigned';
+        map.set(key, label);
+      }
+    }
+    return [...map.entries()]
+      .map(([key, label]) => ({ key, label }))
+      .sort((a, b) => compareNatural(a.label, b.label));
+  }, [trendingSummary]);
+
+  const trendingRows = useMemo(() => {
+    if (!trendingSummary) return [];
+    const q = trendingSearch.trim().toLowerCase();
+    const filtered = trendingSummary.rows.filter((r) => {
+      if (trendingDirection === 'active' && r.direction === 'none') return false;
+      if (
+        (trendingDirection === 'up' ||
+          trendingDirection === 'down' ||
+          trendingDirection === 'flat') &&
+        r.direction !== trendingDirection
+      ) {
+        return false;
+      }
+      if (
+        trendingCategoryFilter !== 'ALL' &&
+        (r.item.category || 'Uncategorized') !== trendingCategoryFilter
+      ) {
+        return false;
+      }
+      if (
+        trendingLiquorFilter !== 'ALL' &&
+        (r.item.liquorType || 'Unassigned') !== trendingLiquorFilter
+      ) {
+        return false;
+      }
+      if (trendingVendorFilter !== 'ALL') {
+        const vKey = (r.item.vendorId || r.item.vendor || 'UNASSIGNED').toUpperCase();
+        if (vKey !== trendingVendorFilter) return false;
+      }
+      if (q) {
+        const hay =
+          `${r.item.sku} ${r.item.name} ${r.item.vendor} ${r.item.vendorId ?? ''} ${r.item.category} ${r.item.liquorType ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const dir = trendingSortDir === 'asc' ? 1 : -1;
+    const dirRank: Record<string, number> = { up: 3, flat: 2, down: 1, none: 0 };
+
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      switch (trendingSortBy) {
+        case 'direction':
+          cmp = (dirRank[a.direction] ?? 0) - (dirRank[b.direction] ?? 0);
+          break;
+        case 'changePct': {
+          const aVal = a.changePct ?? -1e9;
+          const bVal = b.changePct ?? -1e9;
+          cmp = aVal - bVal;
+          break;
+        }
+        case 'name':
+          cmp = compareNatural(a.item.name, b.item.name);
+          break;
+        case 'category':
+          cmp = compareNatural(
+            a.item.category || 'Uncategorized',
+            b.item.category || 'Uncategorized'
+          );
+          break;
+        case 'priorUnits':
+          cmp = a.priorUnits - b.priorUnits;
+          break;
+        case 'recentUnits':
+          cmp = a.recentUnits - b.recentUnits;
+          break;
+        case 'deltaUnits':
+          cmp = a.deltaUnits - b.deltaUnits;
+          break;
+        case 'onHand':
+          cmp = a.item.onHand - b.item.onHand;
+          break;
+        case 'deltaRevenue':
+        default:
+          cmp = a.deltaRevenue - b.deltaRevenue;
+          break;
+      }
+      if (cmp !== 0) return cmp * dir;
+      return compareNatural(a.item.name, b.item.name);
+    });
+  }, [
+    trendingSummary,
+    trendingDirection,
+    trendingCategoryFilter,
+    trendingLiquorFilter,
+    trendingVendorFilter,
+    trendingSearch,
+    trendingSortBy,
+    trendingSortDir,
+  ]);
+
+  const handleChangeTrendingDirection = (next: TrendingDirectionFilter) => {
+    setTrendingDirection(next);
+    if (next === 'down') {
+      setTrendingSortBy('deltaRevenue');
+      setTrendingSortDir('asc');
+    } else if (next === 'up' || next === 'active') {
+      setTrendingSortBy('deltaRevenue');
+      setTrendingSortDir('desc');
+    }
+  };
+
+  const toggleTrendingSort = (field: TrendingSortField) => {
+    if (trendingSortBy === field) {
+      setTrendingSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setTrendingSortBy(field);
+      setTrendingSortDir(field === 'name' || field === 'category' ? 'asc' : 'desc');
+    }
+  };
+
   // Sort togglers
   const toggleSkuSort = (
     field:
@@ -845,15 +1031,31 @@ export function SalesReportsView({
 
   // Contextual Export Dispatchers
   const slowThresholdLabel = slowMaxUnits === 0 ? 'Zero Sales' : `Up to ${slowMaxUnits} Units`;
+  const trendingFilterLabel =
+    trendingDirection === 'active'
+      ? 'All Active'
+      : trendingDirection === 'up'
+        ? 'Trending Up'
+        : trendingDirection === 'down'
+          ? 'Trending Down'
+          : trendingDirection === 'flat'
+            ? 'Flat'
+            : 'All SKUs';
   const effectivePeriodLabel =
-    activeReport !== 'dayNight' && activeReport !== 'promotions' && shiftFilter !== 'all'
-      ? `${periodLabel} (${shiftFilter === 'day' ? 'Daytime #6' : 'Nighttime'})`
-      : periodLabel;
+    activeReport === 'trending' && trendingSummary
+      ? shiftFilter !== 'all'
+        ? `${trendingSummary.periodDescription} (${shiftFilter === 'day' ? 'Daytime #6' : 'Nighttime'})`
+        : trendingSummary.periodDescription
+      : activeReport !== 'dayNight' && activeReport !== 'promotions' && shiftFilter !== 'all'
+        ? `${periodLabel} (${shiftFilter === 'day' ? 'Daytime #6' : 'Nighttime'})`
+        : periodLabel;
 
   const canExportActive = useMemo(() => {
     switch (activeReport) {
       case 'overview':
         return filteredSales.length > 0 || topSkus.length > 0;
+      case 'trending':
+        return trendingRows.length > 0 && trendingSummary !== null;
       case 'eod':
         return (eodWorkspace?.sessions.length ?? 0) > 0;
       case 'dayNight':
@@ -887,6 +1089,8 @@ export function SalesReportsView({
     slowRows.length,
     promotionsBundle,
     eodWorkspace,
+    trendingRows.length,
+    trendingSummary,
   ]);
 
   const handleExportCsv = () => {
@@ -895,6 +1099,12 @@ export function SalesReportsView({
       case 'overview':
         exportSalesReportCsv(filteredSales, effectivePeriodLabel);
         onNotify('Sales Overview CSV downloaded.');
+        break;
+      case 'trending':
+        if (trendingSummary) {
+          exportTrendingReportCsv(trendingRows, trendingSummary, trendingFilterLabel);
+          onNotify('Sales Trending CSV downloaded.');
+        }
         break;
       case 'dayNight':
         exportDayNightSalesCsv(dayNightSummary, dayNightRows, dayNightGroupBy, periodLabel);
@@ -940,6 +1150,12 @@ export function SalesReportsView({
       case 'overview':
         exportSalesReportPdf(filteredSales, topSkus, effectivePeriodLabel);
         onNotify('Sales Overview PDF downloaded.');
+        break;
+      case 'trending':
+        if (trendingSummary) {
+          exportTrendingReportPdf(trendingRows, trendingSummary, trendingFilterLabel);
+          onNotify('Sales Trending PDF downloaded.');
+        }
         break;
       case 'dayNight':
         exportDayNightSalesPdf(dayNightSummary, dayNightRows, dayNightGroupBy, periodLabel);
@@ -1057,58 +1273,88 @@ export function SalesReportsView({
         {activeReport !== 'eod' && (
         <div className="p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {(
-                [
-                  ['24h', '24H'],
-                  ['7d', '7D'],
-                  ['30d', '30D'],
-                  ['90d', '90D'],
-                  ['ytd', 'YTD'],
-                  ['all', 'All Time'],
-                  ['custom', 'Custom'],
-                ] as const
-              ).map(([preset, label]) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => {
-                    onChangeDateFilter({ ...dateFilter, preset });
-                    setPage(0);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    dateFilter.preset === preset
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {dateFilter.preset === 'custom' && (
-              <div className="flex items-center gap-2 text-xs">
-                <input
-                  type="date"
-                  aria-label="Start date"
-                  value={dateFilter.startDate}
-                  onChange={(e) =>
-                    onChangeDateFilter({ ...dateFilter, startDate: e.target.value })
-                  }
-                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-md font-mono text-slate-800"
-                />
-                <span className="text-slate-400">to</span>
-                <input
-                  type="date"
-                  aria-label="End date"
-                  value={dateFilter.endDate}
-                  onChange={(e) =>
-                    onChangeDateFilter({ ...dateFilter, endDate: e.target.value })
-                  }
-                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-md font-mono text-slate-800"
-                />
+            {activeReport === 'trending' ? (
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    ['14d', '14D (7v7)'],
+                    ['30d', '30D (15v15)'],
+                    ['60d', '60D (30v30)'],
+                    ['90d', '90D (45v45)'],
+                    ['180d', '6M (90v90)'],
+                    ['365d', '1Y (6m v 6m)'],
+                  ] as const
+                ).map(([win, label]) => (
+                  <button
+                    key={win}
+                    type="button"
+                    onClick={() => setTrendingWindow(win)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      trendingWindow === win
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  {(
+                    [
+                      ['24h', '24H'],
+                      ['7d', '7D'],
+                      ['30d', '30D'],
+                      ['90d', '90D'],
+                      ['ytd', 'YTD'],
+                      ['all', 'All Time'],
+                      ['custom', 'Custom'],
+                    ] as const
+                  ).map(([preset, label]) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        onChangeDateFilter({ ...dateFilter, preset });
+                        setPage(0);
+                      }}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        dateFilter.preset === preset
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {dateFilter.preset === 'custom' && (
+                  <div className="flex items-center gap-2 text-xs">
+                    <input
+                      type="date"
+                      aria-label="Start date"
+                      value={dateFilter.startDate}
+                      onChange={(e) =>
+                        onChangeDateFilter({ ...dateFilter, startDate: e.target.value })
+                      }
+                      className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-md font-mono text-slate-800"
+                    />
+                    <span className="text-slate-400">to</span>
+                    <input
+                      type="date"
+                      aria-label="End date"
+                      value={dateFilter.endDate}
+                      onChange={(e) =>
+                        onChangeDateFilter({ ...dateFilter, endDate: e.target.value })
+                      }
+                      className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-md font-mono text-slate-800"
+                    />
+                  </div>
+                )}
+              </>
             )}
 
             {activeReport !== 'dayNight' && activeReport !== 'promotions' && (
@@ -1193,6 +1439,31 @@ export function SalesReportsView({
         )}
       </div>
 
+      {/* Trending Products Report */}
+      {activeReport === 'trending' && trendingSummary && (
+        <SalesTrendingReport
+          summary={trendingSummary}
+          rows={trendingRows}
+          directionFilter={trendingDirection}
+          onChangeDirectionFilter={handleChangeTrendingDirection}
+          categoryFilter={trendingCategoryFilter}
+          onChangeCategoryFilter={setTrendingCategoryFilter}
+          categoryOptions={trendingCategoryOptions}
+          liquorFilter={trendingLiquorFilter}
+          onChangeLiquorFilter={setTrendingLiquorFilter}
+          liquorOptions={trendingLiquorOptions}
+          vendorFilter={trendingVendorFilter}
+          onChangeVendorFilter={setTrendingVendorFilter}
+          vendorOptions={trendingVendorOptions}
+          search={trendingSearch}
+          onChangeSearch={setTrendingSearch}
+          sortBy={trendingSortBy}
+          sortDir={trendingSortDir}
+          onToggleSort={toggleTrendingSort}
+          onSelectProductSku={onSelectProductSku}
+        />
+      )}
+
       {/* End of Day Closeout & Multi-Date Sales Report */}
       {activeReport === 'eod' && eodWorkspace && (
         <SalesEodReport
@@ -1200,6 +1471,7 @@ export function SalesReportsView({
           products={allProducts}
           skuLinks={skuLinks}
           vendorNames={vendorNames}
+          onSelectProductSku={onSelectProductSku}
           onGoToSync={onGoToSync}
           onNotify={onNotify}
         />
@@ -1503,7 +1775,17 @@ export function SalesReportsView({
                                   {item.sku}
                                 </td>
                                 <td className="py-2.5 px-4 max-w-[240px]">
-                                  <div className="font-medium text-slate-900 truncate">{item.name}</div>
+                                  {onSelectProductSku ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onSelectProductSku(item.sku)}
+                                      className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                                    >
+                                      {item.name}
+                                    </button>
+                                  ) : (
+                                    <div className="font-medium text-slate-900 truncate">{item.name}</div>
+                                  )}
                                 </td>
                                 <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
                                   {item.category || 'Uncategorized'}
@@ -1619,8 +1901,18 @@ export function SalesReportsView({
                                 <td className="py-2.5 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
                                   {inv.sku}
                                 </td>
-                                <td className="py-2.5 px-4 text-slate-900 max-w-[260px] truncate">
-                                  {inv.name}
+                                <td className="py-2.5 px-4 max-w-[260px]">
+                                  {onSelectProductSku && inv.sku ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onSelectProductSku(inv.sku)}
+                                      className="text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                                    >
+                                      {inv.name}
+                                    </button>
+                                  ) : (
+                                    <span className="text-slate-900 truncate block">{inv.name}</span>
+                                  )}
                                 </td>
                                 <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-800">
                                   {formatNumber(inv.qty, 2)}
@@ -1695,6 +1987,7 @@ export function SalesReportsView({
           sortBy={dayNightSortBy}
           sortDir={dayNightSortDir}
           onToggleSort={toggleDayNightSort}
+          onSelectProductSku={onSelectProductSku}
           onGoToSync={onGoToSync}
         />
       )}
@@ -1734,6 +2027,7 @@ export function SalesReportsView({
             );
             onNotify(`Exported ${groupItems.length} items in "${groupLabel}" to PDF.`);
           }}
+          onSelectProductSku={onSelectProductSku}
           onResetDates={handleResetDates}
         />
       )}
@@ -1749,6 +2043,7 @@ export function SalesReportsView({
           sortBy={vendorSortBy}
           sortDir={vendorSortDir}
           onToggleSort={toggleVendorSort}
+          onSelectProductSku={onSelectProductSku}
           onResetDates={handleResetDates}
         />
       )}
@@ -1778,6 +2073,7 @@ export function SalesReportsView({
             exportClerkInvoicesPdf(clerkLabel, sales, effectivePeriodLabel);
             onNotify(`Exported ${sales.length} invoice lines for "${clerkLabel}" to PDF.`);
           }}
+          onSelectProductSku={onSelectProductSku}
           onResetDates={handleResetDates}
         />
       )}
@@ -1813,6 +2109,7 @@ export function SalesReportsView({
           sortDir={slowSortDir}
           onToggleSort={toggleSlowSort}
           periodLabel={periodLabel}
+          onSelectProductSku={onSelectProductSku}
         />
       )}
 
@@ -1826,6 +2123,7 @@ export function SalesReportsView({
           onChangeMinCostDropPct={setMinCostDropPct}
           onSavePromotion={onSavePromotion}
           onDeletePromotion={onDeletePromotion}
+          onSelectProductSku={onSelectProductSku}
           onResetDates={handleResetDates}
         />
       )}

@@ -44,35 +44,32 @@ import {
   ProductImagePickerModal,
   type ProductImageTarget,
 } from './ProductImagePickerModal';
-import { ItemCostHistoryPanel } from './ItemCostHistoryPanel';
+import { SalesTrendIcon } from './ItemSalesTrendPanel';
 import {
   VENDOR_TYPE_META,
   type AbcTier,
-  type CostHistoryEntry,
   type EnrichedSkuItem,
-  type MovementRecord,
   type ProductOverride,
   type ProductRecord,
-  type SalesRecord,
   type StockHealth,
   type VendorType,
 } from '../types/inventory';
 
 interface StockLevelsViewProps {
   items: EnrichedSkuItem[];
+  allEnrichedItems?: EnrichedSkuItem[];
   archivedCount: number;
   allProducts: ProductRecord[];
   syncedProducts: ProductRecord[];
-  movements: MovementRecord[];
-  allMovements: MovementRecord[];
-  allSales: SalesRecord[];
-  costHistory: Record<string, CostHistoryEntry[]>;
   vendorTypes: Record<string, VendorType>;
   vendorNames: Record<string, string>;
   productOverrides: Record<string, ProductOverride>;
   productPhotos: Record<string, string>;
   skuLinks: Record<string, string>;
   liquorTypes: string[];
+  pendingEditSkuKey?: string | null;
+  onClearPendingEditSku?: () => void;
+  onSelectProductSku: (sku: string) => void;
   onSaveProductOverride: (
     sku: string,
     override: ProductOverride,
@@ -86,8 +83,6 @@ interface StockLevelsViewProps {
   onDeleteProducts: (skus: string[]) => Promise<void> | void;
   onLinkSku: (oldSku: string, primarySku: string) => Promise<void> | void;
   onUnlinkSku: (oldSku: string) => Promise<void> | void;
-  onChangeVendorType: (vendorName: string, type: VendorType) => void;
-  onChangeVendorName: (vendorIdOrKey: string, nextName: string) => void;
   onGoToSync: () => void;
   onGoToSettings: () => void;
   isLoading: boolean;
@@ -177,6 +172,8 @@ interface EditFormState {
   vendorName: string;
   vendorType: VendorType;
   onHand: string;
+  minStock: string;
+  shelfCapacity: string;
   reorderPoint: string;
   caseSize: string;
   unitCost: string;
@@ -226,6 +223,8 @@ function createEditFormState(
     vendorName: resolvedVendor,
     vendorType: resolvedType,
     onHand: String(rawBaseOnHand !== undefined ? rawBaseOnHand : item.onHand),
+    minStock: item.minStock && item.minStock > 0 ? String(item.minStock) : '',
+    shelfCapacity: item.shelfCapacity && item.shelfCapacity > 0 ? String(item.shelfCapacity) : '',
     reorderPoint: String(item.reorderPoint),
     caseSize: String(normalizeCaseSize(item.caseSize)),
     unitCost: String(item.unitCost),
@@ -241,19 +240,19 @@ function createEditFormState(
 
 export function StockLevelsView({
   items,
+  allEnrichedItems,
   archivedCount,
   allProducts,
   syncedProducts,
-  movements,
-  allMovements,
-  allSales,
-  costHistory,
   vendorTypes,
   vendorNames,
   productOverrides,
   productPhotos,
   skuLinks,
   liquorTypes,
+  pendingEditSkuKey,
+  onClearPendingEditSku,
+  onSelectProductSku,
   onSaveProductOverride,
   onSaveProductPhoto,
   onResetProductOverride,
@@ -263,8 +262,6 @@ export function StockLevelsView({
   onDeleteProducts,
   onLinkSku,
   onUnlinkSku,
-  onChangeVendorType,
-  onChangeVendorName,
   onGoToSync,
   onGoToSettings,
   isLoading,
@@ -278,7 +275,6 @@ export function StockLevelsView({
   const [vendorFilter, setVendorFilter] = useState<string>('all');
   const [sortField, setSortField] = useState<SortField>('inventoryValue');
   const [sortAsc, setSortAsc] = useState(false);
-  const [selectedSkuKey, setSelectedSkuKey] = useState<string | null>(null);
   const [editingSkuKey, setEditingSkuKey] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<EditFormState | null>(null);
   const [editQueueKeys, setEditQueueKeys] = useState<string[]>([]);
@@ -460,7 +456,6 @@ export function StockLevelsView({
       longPressTimerRef.current = null;
       longPressOriginRef.current = null;
       suppressNextClickRef.current = true;
-      setSelectedSkuKey(null);
       setSelectMode(true);
       setSelectMenuOpen(false);
       setSelectedCardKeys(new Set([skuKey]));
@@ -845,15 +840,19 @@ export function StockLevelsView({
     return map;
   }, [items]);
 
-  const selectedSku = useMemo(() => {
-    if (!selectedSkuKey) return null;
-    return itemByKey.get(selectedSkuKey) ?? null;
-  }, [itemByKey, selectedSkuKey]);
+  const allItemByKey = useMemo(() => {
+    const map = new Map<string, EnrichedSkuItem>(itemByKey);
+    for (const item of allEnrichedItems ?? []) {
+      const k = normalizeSkuKey(item.sku);
+      if (!map.has(k)) map.set(k, item);
+    }
+    return map;
+  }, [itemByKey, allEnrichedItems]);
 
   const editingSku = useMemo(() => {
     if (!editingSkuKey) return null;
-    return itemByKey.get(editingSkuKey) ?? null;
-  }, [itemByKey, editingSkuKey]);
+    return allItemByKey.get(editingSkuKey) ?? null;
+  }, [allItemByKey, editingSkuKey]);
 
   const editNavInfo = useMemo(() => {
     if (!editingSkuKey) {
@@ -874,22 +873,6 @@ export function StockLevelsView({
       nextItem: nextKey ? (itemByKey.get(nextKey) ?? null) : null,
     };
   }, [editingSkuKey, editQueueKeys, itemByKey, filtered]);
-
-  // Movements belonging to the selected SKU, any of its linked old SKUs, or any alternate SKUs
-  const selectedSkuMovements = useMemo(() => {
-    if (!selectedSku) return [];
-    const matchSet = new Set<string>([normalizeSkuKey(selectedSku.sku)]);
-    for (const ref of selectedSku.linkedItems ?? []) {
-      matchSet.add(normalizeSkuKey(ref.sku));
-    }
-    for (const alt of selectedSku.alternateSkus ?? []) {
-      matchSet.add(normalizeSkuKey(alt));
-    }
-    return movements
-      .filter((m) => matchSet.has(normalizeSkuKey(m.sku)))
-      .sort((a, b) => b.date.localeCompare(a.date))
-      .slice(0, 25);
-  }, [selectedSku, movements]);
 
   // Candidate items that can be linked INTO editingSku
   const linkCandidates = useMemo(() => {
@@ -964,7 +947,6 @@ export function StockLevelsView({
   };
 
   const openEditDrawer = (item: EnrichedSkuItem) => {
-    setSelectedSkuKey(null);
     const key = normalizeSkuKey(item.sku);
     const filteredKeys = filtered.map((i) => normalizeSkuKey(i.sku));
     const snapshotQueue = filteredKeys.includes(key)
@@ -973,6 +955,17 @@ export function StockLevelsView({
     setEditQueueKeys(snapshotQueue);
     loadItemIntoEditForm(item);
   };
+
+  // Open Edit Product automatically when triggered from the global Product Information Card
+  useEffect(() => {
+    if (!pendingEditSkuKey) return;
+    const target = allItemByKey.get(normalizeSkuKey(pendingEditSkuKey));
+    if (target) {
+      openEditDrawer(target);
+    }
+    onClearPendingEditSku?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingEditSkuKey, allItemByKey]);
 
   const closeEditDrawer = () => {
     setEditingSkuKey(null);
@@ -1068,7 +1061,6 @@ export function StockLevelsView({
     if (!editingSku) return;
     const fallbackNext = editNavInfo.nextItem ?? editNavInfo.prevItem;
     await onDeleteProduct(editingSku.sku);
-    setSelectedSkuKey(null);
     if (fallbackNext) {
       loadItemIntoEditForm(fallbackNext);
     } else {
@@ -1141,6 +1133,10 @@ export function StockLevelsView({
           : editForm.categoryPreset.trim()) || 'Uncategorized';
 
       const parsedOnHand = Number(editForm.onHand);
+      const parsedMinStock =
+        editForm.minStock.trim() === '' ? undefined : Number(editForm.minStock.trim());
+      const parsedShelfCap =
+        editForm.shelfCapacity.trim() === '' ? undefined : Number(editForm.shelfCapacity.trim());
       const parsedReorder = Number(editForm.reorderPoint);
       const parsedCaseSize = Math.round(Number(editForm.caseSize));
       const parsedCost = Number(editForm.unitCost);
@@ -1157,6 +1153,14 @@ export function StockLevelsView({
       const fallbackOnHand = rawBase ? rawBase.onHand : editingSku.onHand;
 
       const resolvedOnHand = Number.isFinite(parsedOnHand) ? parsedOnHand : fallbackOnHand;
+      const resolvedMinStock =
+        parsedMinStock !== undefined && Number.isFinite(parsedMinStock) && parsedMinStock > 0
+          ? Number(parsedMinStock.toFixed(2))
+          : undefined;
+      const resolvedShelfCap =
+        parsedShelfCap !== undefined && Number.isFinite(parsedShelfCap) && parsedShelfCap > 0
+          ? Number(parsedShelfCap.toFixed(2))
+          : undefined;
       const resolvedReorder =
         Number.isFinite(parsedReorder) && parsedReorder >= 0
           ? parsedReorder
@@ -1197,6 +1201,8 @@ export function StockLevelsView({
           syncedBase && nearlyEqual(resolvedOnHand, syncedBase.onHand)
             ? undefined
             : resolvedOnHand,
+        minStock: resolvedMinStock,
+        shelfCapacity: resolvedShelfCap,
         reorderPoint:
           syncedBase && nearlyEqual(resolvedReorder, syncedBase.reorderPoint)
             ? undefined
@@ -1752,7 +1758,7 @@ export function StockLevelsView({
                   if (selectMode) {
                     toggleCardSelection(skuKey);
                   } else {
-                    setSelectedSkuKey(skuKey);
+                    onSelectProductSku(item.sku);
                   }
                 }}
                 className={`rounded-lg p-5 flex flex-col justify-between gap-4 cursor-pointer transition-all select-none ${
@@ -1873,7 +1879,12 @@ export function StockLevelsView({
                         {formatNumber(item.onHand, 2)}
                       </p>
                       <p className="text-[11px] text-slate-400 font-mono tabular-nums">
-                        Par {formatNumber(item.reorderPoint, 1)}
+                        {item.minStock && item.minStock > 0
+                          ? `Min ${formatNumber(item.minStock, 1)}`
+                          : `Par ${formatNumber(item.reorderPoint, 1)}`}
+                        {item.shelfCapacity && item.shelfCapacity > 0
+                          ? ` · Cap ${formatNumber(item.shelfCapacity, 1)}`
+                          : ''}
                       </p>
                     </div>
 
@@ -1918,13 +1929,16 @@ export function StockLevelsView({
 
                 {/* Card footer */}
                 <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
-                  <span className="text-slate-500 font-mono tabular-nums truncate">
-                    {item.turnoverRate > 0
-                      ? `${item.turnoverRate.toFixed(1)}x turnover${
-                          item.daysOnHand !== null ? ` · ${item.daysOnHand}d DOH` : ''
-                        }`
-                      : 'No sales velocity'}
-                  </span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <SalesTrendIcon item={item} size="sm" />
+                    <span className="text-slate-500 font-mono tabular-nums truncate">
+                      {item.turnoverRate > 0
+                        ? `${item.turnoverRate.toFixed(1)}x turnover${
+                            item.daysOnHand !== null ? ` · ${item.daysOnHand}d DOH` : ''
+                          }`
+                        : 'No sales velocity'}
+                    </span>
+                  </div>
                   <span
                     className={`font-medium whitespace-nowrap shrink-0 ${
                       selectMode
@@ -2543,6 +2557,44 @@ export function StockLevelsView({
                         </div>
                         <div>
                           <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                            Shelf Capacity Amount
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            placeholder="Optional"
+                            value={editForm.shelfCapacity}
+                            onChange={(e) =>
+                              setEditForm({ ...editForm, shelfCapacity: e.target.value })
+                            }
+                            className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:border-blue-600 focus:outline-none"
+                          />
+                          <p className="text-[11px] text-slate-400 mt-1">
+                            Max units that fit on shelf
+                          </p>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                            Minimum Stock Amount
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            placeholder="Optional"
+                            value={editForm.minStock}
+                            onChange={(e) =>
+                              setEditForm({ ...editForm, minStock: e.target.value })
+                            }
+                            className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:border-blue-600 focus:outline-none"
+                          />
+                          <p className="text-[11px] text-slate-400 mt-1">
+                            Flags low stock &amp; order floor
+                          </p>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1.5">
                             Reorder Point
                           </label>
                           <input
@@ -2993,301 +3045,7 @@ export function StockLevelsView({
         </div>
       )}
 
-      {/* SKU Detail Slide-over Drawer */}
-      {selectedSku && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-900/30"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Details for ${selectedSku.name}`}
-          onClick={() => setSelectedSkuKey(null)}
-        >
-          <div
-            className="w-full max-w-lg bg-white h-full border-l border-slate-200 overflow-y-auto p-6 space-y-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
-              <div className="flex items-start gap-3.5 min-w-0">
-                {resolveItemPhoto(selectedSku) && (
-                  <div className="w-16 h-16 rounded-lg border border-slate-200 bg-white overflow-hidden shrink-0 flex items-center justify-center">
-                    <img
-                      src={resolveItemPhoto(selectedSku) ?? ''}
-                      alt={selectedSku.name}
-                      className="w-full h-full object-contain"
-                    />
-                  </div>
-                )}
-                <div className="min-w-0">
-                  <p className="font-mono text-xs text-slate-500">
-                    SKU {selectedSku.sku} · Class {selectedSku.abcTier}
-                  </p>
-                  <h2 className="text-lg font-bold text-slate-900 mt-1">{selectedSku.name}</h2>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 mt-1.5">
-                    <span>
-                      <span className="text-slate-400">Category: </span>
-                      <span className="font-medium text-slate-800">
-                        {selectedSku.category || 'Uncategorized'}
-                      </span>
-                    </span>
-                    <span>
-                      <span className="text-slate-400">Liquor Type: </span>
-                      <span className={selectedSku.liquorType ? 'font-medium text-slate-800' : 'text-slate-400'}>
-                        {selectedSku.liquorType || 'Unassigned'}
-                      </span>
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1">
-                    <span>
-                      {HEALTH_LABEL[selectedSku.stockHealth].text}
-                      {selectedSku.upc ? ` · UPC ${selectedSku.upc}` : ''}
-                    </span>
-                    {selectedSku.discontinued && (
-                      <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-300 rounded">
-                        Discontinued · Excluded from Orders
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  title="Hide from Stock Levels & Ordering while keeping all sales history"
-                  onClick={async () => {
-                    const sku = selectedSku.sku;
-                    setSelectedSkuKey(null);
-                    await onArchiveProduct(sku);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <Archive className="w-3.5 h-3.5 text-slate-500" />
-                  Archive
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openEditDrawer(selectedSku)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  aria-label="Close item details"
-                  onClick={() => setSelectedSkuKey(null)}
-                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
 
-            {/* Alternate SKUs & Linked Old Items summary */}
-            {(selectedSku.alternateSkus.length > 0 || selectedSku.linkedItems.length > 0) && (
-              <div className="border border-slate-200 rounded-lg p-4 space-y-3">
-                {selectedSku.alternateSkus.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-slate-500">Alternate SKUs</p>
-                    <p className="text-xs font-mono text-slate-900 mt-1">
-                      {selectedSku.alternateSkus.join(' · ')}
-                    </p>
-                  </div>
-                )}
-
-                {selectedSku.linkedItems.length > 0 && (
-                  <div className={selectedSku.alternateSkus.length > 0 ? 'pt-2.5 border-t border-slate-100' : ''}>
-                    <p className="text-xs font-medium text-slate-500 mb-2">
-                      Linked Old Items ({selectedSku.linkedItems.length})
-                    </p>
-                    <div className="divide-y divide-slate-100">
-                      {selectedSku.linkedItems.map((ref) => (
-                        <div
-                          key={ref.sku}
-                          className="py-1.5 flex items-center justify-between gap-2 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <span className="font-medium text-slate-900">{ref.name}</span>
-                            <span className="font-mono text-slate-500 ml-1.5">
-                              ({ref.sku} · {formatNumber(ref.onHand, 2)} on hand)
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => void onUnlinkSku(ref.sku)}
-                            className="text-xs font-medium text-slate-500 hover:text-red-700 whitespace-nowrap shrink-0"
-                          >
-                            Unlink
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Vendor Name & Classification */}
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-xs font-medium text-slate-500">
-                  Assigned Vendor {selectedSku.vendorId ? `· ID ${selectedSku.vendorId}` : ''}
-                </p>
-                <select
-                  aria-label={`Classification for ${selectedSku.vendor}`}
-                  value={resolveVendorType(
-                    selectedSku.vendorId ?? '',
-                    resolveVendorName(selectedSku.vendorId ?? '', selectedSku.vendor, vendorNames),
-                    vendorTypes
-                  )}
-                  onChange={(e) =>
-                    onChangeVendorType(
-                      selectedSku.vendorId || selectedSku.vendor,
-                      e.target.value as VendorType
-                    )
-                  }
-                  className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-800 focus:border-blue-600 focus:outline-none"
-                >
-                  <option value="supplier">Supplier</option>
-                  <option value="department">Department (At Cost)</option>
-                  <option value="breakage">Breakage (Loss)</option>
-                  <option value="theft">Theft (Loss)</option>
-                </select>
-              </div>
-              <input
-                type="text"
-                key={selectedSku.vendorId || selectedSku.vendor}
-                defaultValue={resolveVendorName(
-                  selectedSku.vendorId ?? '',
-                  selectedSku.vendor,
-                  vendorNames
-                )}
-                onBlur={(e) =>
-                  onChangeVendorName(
-                    selectedSku.vendorId || selectedSku.vendor,
-                    e.target.value.trim()
-                  )
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
-                }}
-                placeholder="Enter vendor name..."
-                className="w-full px-3 py-1.5 text-sm font-medium bg-white border border-slate-300 rounded-md text-slate-900 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-
-            {/* Cost & Stock breakdown */}
-            <div className="grid grid-cols-2 gap-3 text-sm">
-              <div className="border border-slate-200 rounded-lg p-3.5">
-                <p className="text-xs text-slate-500">On Hand</p>
-                <p className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
-                  {formatNumber(selectedSku.onHand, 2)}
-                </p>
-                <p className="text-xs text-slate-500 font-mono tabular-nums">
-                  Reorder at {formatNumber(selectedSku.reorderPoint, 1)} · Case{' '}
-                  {normalizeCaseSize(selectedSku.caseSize)} (min order)
-                </p>
-              </div>
-              <div className="border border-slate-200 rounded-lg p-3.5">
-                <p className="text-xs text-slate-500">Inventory Value</p>
-                <p className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
-                  {formatCurrency(selectedSku.inventoryValue)}
-                </p>
-                <p className="text-xs text-slate-500 font-mono tabular-nums">
-                  Cost {formatCurrency(selectedSku.unitCost)} · Night{' '}
-                  {selectedSku.nightPrice > 0 ? formatCurrency(selectedSku.nightPrice) : '—'} · Day{' '}
-                  {selectedSku.retailPrice > 0 ? formatCurrency(selectedSku.retailPrice) : '—'}
-                </p>
-              </div>
-              <div className="border border-slate-200 rounded-lg p-3.5">
-                <p className="text-xs text-slate-500">Period Sales</p>
-                <p className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
-                  {formatCurrency(selectedSku.salesRevenue)}
-                </p>
-                <p className="text-xs text-slate-500 font-mono tabular-nums">
-                  {formatNumber(selectedSku.salesUnits, 1)} units ·{' '}
-                  {selectedSku.revenueSharePct.toFixed(2)}% share
-                </p>
-              </div>
-              <div className="border border-slate-200 rounded-lg p-3.5">
-                <p className="text-xs text-slate-500">Annualized Turnover</p>
-                <p className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
-                  {selectedSku.turnoverRate > 0 ? `${selectedSku.turnoverRate.toFixed(2)}x` : '—'}
-                </p>
-                <p className="text-xs text-slate-500 font-mono tabular-nums">
-                  {selectedSku.daysOnHand !== null
-                    ? `${selectedSku.daysOnHand} days on hand`
-                    : 'No sales velocity'}
-                </p>
-              </div>
-            </div>
-
-            {/* On-demand Cost History chart & log */}
-            <ItemCostHistoryPanel
-              item={selectedSku}
-              movements={allMovements}
-              sales={allSales}
-              trackedHistory={costHistory}
-              vendorNames={vendorNames}
-            />
-
-            {/* Recent PO / Receiving & Transfer activity */}
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 mb-2">
-                Recent PO, Transfer &amp; Loss Activity (po_hi.dbf)
-              </h3>
-              {selectedSkuMovements.length === 0 ? (
-                <p className="text-xs text-slate-500 border border-slate-200 rounded-lg p-4">
-                  No receiving or outflow records found for this SKU or its linked SKUs.
-                </p>
-              ) : (
-                <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
-                  {selectedSkuMovements.map((m, idx) => {
-                    const mName = resolveVendorName(m.vendorId ?? '', m.source, vendorNames);
-                    const mType = resolveVendorType(m.vendorId ?? '', mName, vendorTypes, m.qty < 0);
-                    const isFromLinked =
-                      normalizeSkuKey(m.sku) !== normalizeSkuKey(selectedSku.sku);
-                    return (
-                      <div
-                        key={`${m.poNo}-${m.sku}-${idx}`}
-                        className="px-3.5 py-2.5 flex items-center justify-between text-xs gap-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-slate-900 truncate">
-                            {mName}
-                            {m.vendorId && m.vendorId !== mName ? ` (${m.vendorId})` : ''} ·{' '}
-                            {VENDOR_TYPE_META[mType].shortLabel}
-                          </div>
-                          <div className="text-slate-500 font-mono tabular-nums">
-                            {m.date || 'No date'} · Ref {m.poNo}
-                            {isFromLinked ? ` · via SKU ${m.sku}` : ''}
-                          </div>
-                        </div>
-                        <div className="text-right font-mono tabular-nums shrink-0">
-                          <div
-                            className={
-                              m.qty >= 0
-                                ? 'font-semibold text-emerald-700'
-                                : mType === 'breakage' || mType === 'theft'
-                                  ? 'font-semibold text-red-700'
-                                  : 'font-semibold text-amber-700'
-                            }
-                          >
-                            {m.qty >= 0 ? `+${formatNumber(m.qty, 2)}` : formatNumber(m.qty, 2)}
-                          </div>
-                          <div className="text-slate-500">{formatCurrency(m.extCost)}</div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              <p className="text-[11px] text-slate-400 mt-2">
-                Matched Vendor ID: {normalizeVendorKey(selectedSku.vendorId || selectedSku.vendor)}
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Low Stock / Out & Negative Stock Report Modal */}
       {activeStockReport && (() => {
@@ -3423,13 +3181,12 @@ export function StockLevelsView({
                           <tr
                             key={item.sku}
                             onClick={() => {
-                              setActiveStockReport(null);
-                              setSelectedSkuKey(normalizeSkuKey(item.sku));
+                              onSelectProductSku(item.sku);
                             }}
                             className="hover:bg-slate-50 cursor-pointer"
                           >
                             <td className="py-2.5 px-4 max-w-[300px]">
-                              <div className="font-medium text-slate-900 truncate">{item.name}</div>
+                              <div className="font-medium text-blue-700 hover:underline truncate">{item.name}</div>
                               <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                                 <span className="font-mono">{item.sku}</span>
                                 {item.category && <span>· {item.category}</span>}

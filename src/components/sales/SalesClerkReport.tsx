@@ -44,6 +44,7 @@ interface SalesClerkReportProps {
   onExportClerkItemsPdf: (clerkLabel: string, items: ClerkSkuItem[]) => void;
   onExportClerkInvoicesCsv: (clerkLabel: string, sales: SalesRecord[]) => void;
   onExportClerkInvoicesPdf: (clerkLabel: string, sales: SalesRecord[]) => void;
+  onSelectProductSku?: (sku: string) => void;
   onResetDates?: () => void;
 }
 
@@ -58,6 +59,7 @@ export function SalesClerkReport({
   onExportClerkItemsPdf,
   onExportClerkInvoicesCsv,
   onExportClerkInvoicesPdf,
+  onSelectProductSku,
   onResetDates,
 }: SalesClerkReportProps) {
   const [chartMode, setChartMode] = useState<'revenue' | 'shift'>('revenue');
@@ -681,8 +683,20 @@ export function SalesClerkReport({
                           <td className="py-2 px-4 font-mono text-slate-600 whitespace-nowrap">
                             {item.sku}
                           </td>
-                          <td className="py-2 px-4 font-medium text-slate-900 max-w-[260px] truncate">
-                            {item.name}
+                          <td className="py-2 px-4 max-w-[260px]">
+                            {onSelectProductSku ? (
+                              <button
+                                type="button"
+                                onClick={() => onSelectProductSku(item.sku)}
+                                className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                              >
+                                {item.name}
+                              </button>
+                            ) : (
+                              <span className="font-medium text-slate-900 truncate block">
+                                {item.name}
+                              </span>
+                            )}
                           </td>
                           <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-600">
                             {item.invoiceCount.toLocaleString()}
@@ -763,8 +777,18 @@ export function SalesClerkReport({
                               <td className="py-2 px-4 font-mono text-slate-600 whitespace-nowrap">
                                 {inv.sku}
                               </td>
-                              <td className="py-2 px-4 text-slate-900 max-w-[240px] truncate">
-                                {inv.name}
+                              <td className="py-2 px-4 max-w-[240px]">
+                                {onSelectProductSku && inv.sku ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectProductSku(inv.sku)}
+                                    className="text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                                  >
+                                    {inv.name}
+                                  </button>
+                                ) : (
+                                  <span className="text-slate-900 truncate block">{inv.name}</span>
+                                )}
                               </td>
                               <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-800">
                                 {formatNumber(inv.qty, 2)}

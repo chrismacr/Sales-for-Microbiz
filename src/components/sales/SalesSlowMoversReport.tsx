@@ -37,6 +37,7 @@ interface SalesSlowMoversReportProps {
   sortDir: 'asc' | 'desc';
   onToggleSort: (field: SlowMoverSortField) => void;
   periodLabel: string;
+  onSelectProductSku?: (sku: string) => void;
 }
 
 export function SalesSlowMoversReport({
@@ -59,6 +60,7 @@ export function SalesSlowMoversReport({
   sortDir,
   onToggleSort,
   periodLabel,
+  onSelectProductSku,
 }: SalesSlowMoversReportProps) {
   const [page, setPage] = useState(0);
   const PAGE_SIZE = 60;
@@ -357,7 +359,17 @@ export function SalesSlowMoversReport({
                         {r.item.sku}
                       </td>
                       <td className="py-2.5 px-4 max-w-[240px]">
-                        <div className="font-medium text-slate-900 truncate">{r.item.name}</div>
+                        {onSelectProductSku ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectProductSku(r.item.sku)}
+                            className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                          >
+                            {r.item.name}
+                          </button>
+                        ) : (
+                          <div className="font-medium text-slate-900 truncate">{r.item.name}</div>
+                        )}
                       </td>
                       <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
                         {r.item.category || 'Uncategorized'}

@@ -27,6 +27,7 @@ interface OrderingSuggestionsViewProps {
   vendorNames: Record<string, string>;
   liquorTypes: string[];
   onSaveProductOverride: (sku: string, override: ProductOverride) => Promise<void> | void;
+  onSelectProductSku?: (sku: string) => void;
   onGoToSync: () => void;
   onNotify: (msg: string) => void;
 }
@@ -59,6 +60,7 @@ export function OrderingSuggestionsView({
   vendorNames,
   liquorTypes,
   onSaveProductOverride,
+  onSelectProductSku,
   onGoToSync,
   onNotify,
 }: OrderingSuggestionsViewProps) {
@@ -816,7 +818,17 @@ export function OrderingSuggestionsView({
                       </div>
                     </td>
                     <td className="py-2.5 px-4 max-w-[260px]">
-                      <div className="font-medium text-slate-900 truncate">{s.item.name}</div>
+                      {onSelectProductSku ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectProductSku(s.item.sku)}
+                          className="font-medium text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                        >
+                          {s.item.name}
+                        </button>
+                      ) : (
+                        <div className="font-medium text-slate-900 truncate">{s.item.name}</div>
+                      )}
                       <div className="text-xs text-slate-500 truncate">
                         <span className="font-mono text-slate-600">{s.item.sku}</span>
                         {' · '}Class {s.item.abcTier}

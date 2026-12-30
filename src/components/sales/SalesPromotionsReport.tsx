@@ -60,6 +60,7 @@ interface SalesPromotionsReportProps {
   onChangeMinCostDropPct: (pct: number) => void;
   onSavePromotion: (promo: DealPromotion) => Promise<void> | void;
   onDeletePromotion: (promoId: string) => Promise<void> | void;
+  onSelectProductSku?: (sku: string) => void;
   onResetDates?: () => void;
 }
 
@@ -106,6 +107,7 @@ export function SalesPromotionsReport({
   onChangeMinCostDropPct,
   onSavePromotion,
   onDeletePromotion,
+  onSelectProductSku,
   onResetDates,
 }: SalesPromotionsReportProps) {
   const [subView, setSubView] = useState<'deals' | 'vendors'>('deals');
@@ -698,9 +700,22 @@ export function SalesPromotionsReport({
                         className="hover:bg-slate-50/90 transition-colors cursor-pointer"
                       >
                         <td className="py-3 px-4 max-w-[270px]">
-                          <p className="font-semibold text-slate-900 truncate">
-                            {deal.origin === 'manual' ? deal.name : deal.productName}
-                          </p>
+                          {onSelectProductSku && deal.sku ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectProductSku(deal.sku);
+                              }}
+                              className="font-semibold text-slate-900 hover:text-blue-700 hover:underline text-left truncate max-w-full block cursor-pointer"
+                            >
+                              {deal.origin === 'manual' ? deal.name : deal.productName}
+                            </button>
+                          ) : (
+                            <p className="font-semibold text-slate-900 truncate">
+                              {deal.origin === 'manual' ? deal.name : deal.productName}
+                            </p>
+                          )}
                           <p className="text-[11px] text-slate-500 mt-0.5 truncate">
                             <span className="font-mono">{deal.sku}</span>
                             <span> · {deal.vendor}</span>
@@ -919,7 +934,19 @@ export function SalesPromotionsReport({
                   id="deal-detail-title"
                   className="text-base sm:text-lg font-bold text-slate-900 truncate"
                 >
-                  {selectedDeal.origin === 'manual' ? selectedDeal.name : selectedDeal.productName}
+                  {onSelectProductSku && selectedDeal.sku ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectProductSku(selectedDeal.sku)}
+                      className="text-left hover:text-blue-700 hover:underline truncate max-w-full block cursor-pointer"
+                    >
+                      {selectedDeal.origin === 'manual' ? selectedDeal.name : selectedDeal.productName}
+                    </button>
+                  ) : selectedDeal.origin === 'manual' ? (
+                    selectedDeal.name
+                  ) : (
+                    selectedDeal.productName
+                  )}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="font-mono">{selectedDeal.sku}</span>

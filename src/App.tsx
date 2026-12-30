@@ -14,6 +14,7 @@ import { AbcAnalysisView } from './components/AbcAnalysisView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrderingSuggestionsView } from './components/OrderingSuggestionsView';
+import { ProductDetailDrawer } from './components/ProductDetailDrawer';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SalesReportsView } from './components/SalesReportsView';
 import { SettingsView } from './components/SettingsView';
@@ -120,6 +121,8 @@ function WorkspaceApp() {
   // Navigation & UI state
   const [activeTab, setActiveTab] = useState<ActiveTab>('stock');
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('local-sync');
+  const [inspectedSkuKey, setInspectedSkuKey] = useState<string | null>(null);
+  const [pendingEditSkuKey, setPendingEditSkuKey] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [syncBannerError, setSyncBannerError] = useState<string | null>(null);
 
@@ -1676,6 +1679,7 @@ function WorkspaceApp() {
       buildEnrichedInventory({
         products: effectiveProducts,
         sales: filteredSales,
+        trendSales: formattedSales,
         movements: filteredMovements,
         vendorLookupMovements: formattedMovements,
         vendorTypes: activePrefs.vendorTypes,
@@ -1691,6 +1695,7 @@ function WorkspaceApp() {
     [
       effectiveProducts,
       filteredSales,
+      formattedSales,
       filteredMovements,
       formattedMovements,
       activePrefs,
@@ -1703,6 +1708,50 @@ function WorkspaceApp() {
     [enrichedItems]
   );
 
+  // Lookup map allowing any report item name (primary, alternate, or linked old SKU) to open the Product Information Card
+  const enrichedItemLookup = useMemo(() => {
+    const map = new Map<string, (typeof enrichedItems)[number]>();
+    for (const item of enrichedItems) {
+      const primaryKey = normalizeSkuKey(item.sku);
+      if (primaryKey) map.set(primaryKey, item);
+      for (const alt of item.alternateSkus ?? []) {
+        const altKey = normalizeSkuKey(alt);
+        if (altKey && !map.has(altKey)) map.set(altKey, item);
+      }
+      for (const linked of item.linkedItems ?? []) {
+        const linkedKey = normalizeSkuKey(linked.sku);
+        if (linkedKey && !map.has(linkedKey)) map.set(linkedKey, item);
+      }
+    }
+    return map;
+  }, [enrichedItems]);
+
+  const inspectedProduct = useMemo(() => {
+    if (!inspectedSkuKey) return null;
+    return enrichedItemLookup.get(inspectedSkuKey) ?? null;
+  }, [inspectedSkuKey, enrichedItemLookup]);
+
+  const handleSelectProductSku = useCallback(
+    (rawSku: string) => {
+      const cleanKey = normalizeSkuKey(rawSku);
+      if (!cleanKey) return;
+      const canonical = resolveCanonicalSkuKey(cleanKey, activePrefs.skuLinks);
+      const found = enrichedItemLookup.get(canonical) ?? enrichedItemLookup.get(cleanKey);
+      if (found) {
+        setInspectedSkuKey(normalizeSkuKey(found.sku));
+      } else {
+        showToast(`No product record found for SKU ${rawSku}.`);
+      }
+    },
+    [activePrefs.skuLinks, enrichedItemLookup, showToast]
+  );
+
+  const handleEditFromProductCard = useCallback((item: { sku: string }) => {
+    setInspectedSkuKey(null);
+    setPendingEditSkuKey(normalizeSkuKey(item.sku));
+    setActiveTab('stock');
+  }, []);
+
   const shiftFilteredSales = useMemo(() => {
     if (salesShiftFilter === 'all') return filteredSales;
     return filteredSales.filter((s) => getSaleShift(s) === salesShiftFilter);
@@ -1713,6 +1762,7 @@ function WorkspaceApp() {
     return buildEnrichedInventory({
       products: effectiveProducts,
       sales: shiftFilteredSales,
+      trendSales: formattedSales,
       movements: filteredMovements,
       vendorLookupMovements: formattedMovements,
       vendorTypes: activePrefs.vendorTypes,
@@ -1730,6 +1780,7 @@ function WorkspaceApp() {
     enrichedItems,
     effectiveProducts,
     shiftFilteredSales,
+    formattedSales,
     filteredMovements,
     formattedMovements,
     activePrefs,
@@ -1862,19 +1913,19 @@ function WorkspaceApp() {
           {activeTab === 'stock' && (
             <StockLevelsView
               items={activeStockItems}
+              allEnrichedItems={enrichedItems}
               archivedCount={activePrefs.archivedSkus.length}
               allProducts={effectiveProducts}
               syncedProducts={products}
-              movements={filteredMovements}
-              allMovements={movements}
-              allSales={sales}
-              costHistory={costHistory}
               vendorTypes={activePrefs.vendorTypes}
               vendorNames={activePrefs.vendorNames}
               productOverrides={activePrefs.productOverrides}
               productPhotos={productPhotos}
               skuLinks={activePrefs.skuLinks}
               liquorTypes={activePrefs.liquorTypes}
+              pendingEditSkuKey={pendingEditSkuKey}
+              onClearPendingEditSku={() => setPendingEditSkuKey(null)}
+              onSelectProductSku={handleSelectProductSku}
               onSaveProductOverride={handleSaveProductOverride}
               onSaveProductPhoto={handleSaveProductPhoto}
               onResetProductOverride={handleResetProductOverride}
@@ -1884,8 +1935,6 @@ function WorkspaceApp() {
               onDeleteProducts={handleDeleteProducts}
               onLinkSku={handleLinkSku}
               onUnlinkSku={handleUnlinkSku}
-              onChangeVendorType={handleChangeVendorType}
-              onChangeVendorName={handleChangeVendorName}
               onGoToSync={() => openSettingsTab('local-sync')}
               onGoToSettings={() => openSettingsTab('archived')}
               isLoading={isLoadingData}
@@ -1901,6 +1950,7 @@ function WorkspaceApp() {
               vendorNames={activePrefs.vendorNames}
               liquorTypes={activePrefs.liquorTypes}
               onSaveProductOverride={handleSaveProductOverride}
+              onSelectProductSku={handleSelectProductSku}
               onGoToSync={() => openSettingsTab('local-sync')}
               onNotify={showToast}
             />
@@ -1929,6 +1979,7 @@ function WorkspaceApp() {
               periodLabel={periodLabel}
               onSavePromotion={handleSavePromotion}
               onDeletePromotion={handleDeletePromotion}
+              onSelectProductSku={handleSelectProductSku}
               onGoToSync={() => openSettingsTab('local-sync')}
               onNotify={showToast}
             />
@@ -1943,6 +1994,7 @@ function WorkspaceApp() {
               periodDays={dateBounds.spanDays}
               periodLabel={periodLabel}
               onSaveCutoffs={handleSaveAbcCutoffs}
+              onSelectProductSku={handleSelectProductSku}
               onGoToSync={() => openSettingsTab('local-sync')}
               onNotify={showToast}
             />
@@ -1958,6 +2010,7 @@ function WorkspaceApp() {
               onChangeVendorType={handleChangeVendorType}
               onChangeVendorName={handleChangeVendorName}
               onAddVendor={handleAddVendor}
+              onSelectProductSku={handleSelectProductSku}
               onGoToSync={() => openSettingsTab('local-sync')}
               onNotify={showToast}
             />
@@ -1996,11 +2049,33 @@ function WorkspaceApp() {
         </main>
       </div>
 
+      {/* Global Product Information Card (opened by clicking any item name in any report or stock view) */}
+      {inspectedProduct && (
+        <ProductDetailDrawer
+          item={inspectedProduct}
+          movements={filteredMovements}
+          allMovements={movements}
+          allSales={sales}
+          costHistory={costHistory}
+          vendorTypes={activePrefs.vendorTypes}
+          vendorNames={activePrefs.vendorNames}
+          productPhotos={productPhotos}
+          onClose={() => setInspectedSkuKey(null)}
+          onEdit={handleEditFromProductCard}
+          onSaveProductOverride={handleSaveProductOverride}
+          onArchiveProduct={handleArchiveProduct}
+          onUnarchiveProduct={handleUnarchiveProduct}
+          onUnlinkSku={handleUnlinkSku}
+          onChangeVendorType={handleChangeVendorType}
+          onChangeVendorName={handleChangeVendorName}
+        />
+      )}
+
       {/* Non-blocking Toast Notification */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-xs font-medium px-4 py-3 rounded-lg shadow-lg flex items-center gap-3 max-w-md"
+          className="fixed bottom-5 right-5 z-[70] bg-slate-900 text-white text-xs font-medium px-4 py-3 rounded-lg shadow-lg flex items-center gap-3 max-w-md"
         >
           <span>{toast}</span>
           <button
