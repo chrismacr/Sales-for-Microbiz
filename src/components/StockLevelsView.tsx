@@ -321,8 +321,6 @@ export function StockLevelsView({
 
   useEffect(() => {
     if (!editingSkuKey) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (imagePickerState) {
@@ -339,7 +337,6 @@ export function StockLevelsView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [editingSkuKey, confirmDeleteOpen, imagePickerState]);

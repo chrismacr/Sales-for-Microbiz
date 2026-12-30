@@ -176,28 +176,26 @@ function WorkspaceApp() {
   // Lock background page scrolling whenever any popup/modal is open (and compensate scrollbar width)
   useEffect(() => {
     let locked = false;
-    let prevHtmlOverflow = '';
-    let prevBodyOverflow = '';
-    let prevBodyPaddingRight = '';
+
+    const unlockScroll = () => {
+      document.documentElement.style.removeProperty('overflow');
+      document.body.style.removeProperty('overflow');
+      document.body.style.removeProperty('padding-right');
+      locked = false;
+    };
 
     const syncScrollLock = () => {
       const hasModal = document.querySelector('[aria-modal="true"]') !== null;
       if (hasModal && !locked) {
         const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
-        prevHtmlOverflow = document.documentElement.style.overflow;
-        prevBodyOverflow = document.body.style.overflow;
-        prevBodyPaddingRight = document.body.style.paddingRight;
         document.documentElement.style.overflow = 'hidden';
         document.body.style.overflow = 'hidden';
         if (scrollbarWidth > 0) {
           document.body.style.paddingRight = `${scrollbarWidth}px`;
         }
         locked = true;
-      } else if (!hasModal && locked) {
-        document.documentElement.style.overflow = prevHtmlOverflow;
-        document.body.style.overflow = prevBodyOverflow;
-        document.body.style.paddingRight = prevBodyPaddingRight;
-        locked = false;
+      } else if (!hasModal && (locked || document.body.style.overflow === 'hidden' || document.documentElement.style.overflow === 'hidden')) {
+        unlockScroll();
       }
     };
 
@@ -207,11 +205,7 @@ function WorkspaceApp() {
 
     return () => {
       observer.disconnect();
-      if (locked) {
-        document.documentElement.style.overflow = prevHtmlOverflow;
-        document.body.style.overflow = prevBodyOverflow;
-        document.body.style.paddingRight = prevBodyPaddingRight;
-      }
+      unlockScroll();
     };
   }, []);
 
