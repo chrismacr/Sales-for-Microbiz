@@ -445,6 +445,16 @@ export function SalesReportsView({
     [activeReport, allPeriodSales, allPeriodEnrichedItems, dayNightGroupBy]
   );
 
+  const dayNightSkuRows = useMemo(
+    () =>
+      activeReport !== 'dayNight'
+        ? []
+        : dayNightGroupBy === 'sku'
+          ? rawDayNightRows
+          : buildDayNightBreakdown(allPeriodSales, allPeriodEnrichedItems, 'sku'),
+    [activeReport, dayNightGroupBy, rawDayNightRows, allPeriodSales, allPeriodEnrichedItems]
+  );
+
   const dayNightRows = useMemo(() => {
     if (activeReport !== 'dayNight') return [];
     const q = dayNightSearch.trim().toLowerCase();
@@ -2000,6 +2010,7 @@ export function SalesReportsView({
           trend={dayNightTrend}
           dowData={dayNightDow}
           rows={dayNightRows}
+          skuRows={dayNightSkuRows}
           granularity={dayNightGranularity}
           onChangeGranularity={setDayNightGranularity}
           groupBy={dayNightGroupBy}
