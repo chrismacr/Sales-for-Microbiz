@@ -12,6 +12,10 @@ import {
   type EodRecord,
   type InventorySnapshotMeta,
   type MovementRecord,
+  type PriceStrategy,
+  type PriceStrategyScope,
+  type PriceStrategyStatus,
+  type PriceStrategyType,
   type ProductOverride,
   type ProductRecord,
   type SalesRecord,
@@ -336,6 +340,76 @@ function sanitizePromotions(raw: unknown): DealPromotion[] {
   return out;
 }
 
+const VALID_STRATEGY_TYPES = new Set<PriceStrategyType>([
+  'price_increase',
+  'price_decrease',
+  'price_ending',
+  'shift_pricing',
+  'bundle_promo',
+  'margin_target',
+  'other',
+]);
+const VALID_STRATEGY_SCOPES = new Set<PriceStrategyScope>([
+  'store',
+  'category',
+  'liquorType',
+  'vendor',
+  'sku',
+]);
+const VALID_STRATEGY_STATUSES = new Set<PriceStrategyStatus>(['active', 'completed', 'reverted']);
+
+function sanitizePriceStrategies(raw: unknown): PriceStrategy[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PriceStrategy[] = [];
+  const seenIds = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Partial<PriceStrategy>;
+    const id = clampStr(e.id, 80).trim();
+    const startDate = clampStr(e.startDate, 20).trim();
+    if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const strategyType = VALID_STRATEGY_TYPES.has(e.strategyType as PriceStrategyType)
+      ? (e.strategyType as PriceStrategyType)
+      : 'other';
+    const scope = VALID_STRATEGY_SCOPES.has(e.scope as PriceStrategyScope)
+      ? (e.scope as PriceStrategyScope)
+      : 'store';
+    const status = VALID_STRATEGY_STATUSES.has(e.status as PriceStrategyStatus)
+      ? (e.status as PriceStrategyStatus)
+      : 'active';
+    const shift = e.shift === 'day' || e.shift === 'night' ? e.shift : 'all';
+    const scopeValue = scope === 'store' ? '' : clampStr(e.scopeValue, 120).trim();
+    if (scope !== 'store' && !scopeValue) continue;
+
+    const endDateRaw = clampStr(e.endDate, 20).trim();
+    const endDate = /^\d{4}-\d{2}-\d{2}$/.test(endDateRaw) ? endDateRaw : undefined;
+    const baselineDays = Math.min(180, Math.max(7, Math.round(Number(e.baselineDays) || 30)));
+    const scopeLabel = clampStr(e.scopeLabel, 140).trim();
+    const notes = clampStr(e.notes, 500).trim();
+    const createdAt = clampStr(e.createdAt, 40).trim();
+
+    out.push({
+      id,
+      name: clampStr(e.name, 140).trim() || 'Pricing Strategy',
+      strategyType,
+      scope,
+      scopeValue,
+      ...(scopeLabel ? { scopeLabel } : {}),
+      shift,
+      startDate,
+      ...(endDate ? { endDate } : {}),
+      baselineDays,
+      status,
+      ...(notes ? { notes } : {}),
+      ...(createdAt ? { createdAt } : {}),
+    });
+    if (out.length >= 300) break;
+  }
+  return out;
+}
+
 export function buildDefaultPreferences(uid: string): UserPreferences {
   return {
     ownerId: uid,
@@ -358,6 +432,7 @@ export function buildDefaultPreferences(uid: string): UserPreferences {
     archivedSkus: [],
     githubRepo: '',
     promotions: [],
+    priceStrategies: [],
   };
 }
 
@@ -396,6 +471,7 @@ export function loadLocalPreferences(uid: string): UserPreferences {
       archivedSkus: sanitizeSkuKeyList(parsed.archivedSkus),
       githubRepo: clampStr(parsed.githubRepo, 140).trim(),
       promotions: sanitizePromotions(parsed.promotions),
+      priceStrategies: sanitizePriceStrategies(parsed.priceStrategies),
     };
   } catch {
     return defaults;
@@ -427,6 +503,7 @@ export function saveLocalPreferences(uid: string, prefs: UserPreferences): void 
     archivedSkus: sanitizeSkuKeyList(prefs.archivedSkus),
     githubRepo: clampStr(prefs.githubRepo, 140).trim(),
     promotions: sanitizePromotions(prefs.promotions),
+    priceStrategies: sanitizePriceStrategies(prefs.priceStrategies),
   };
 
   window.localStorage.setItem(`${PREFS_KEY_PREFIX}${uid}`, JSON.stringify(clean));

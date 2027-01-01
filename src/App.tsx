@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Settings,
   ShoppingCart,
+  Tag,
   TrendingUp,
   X,
 } from 'lucide-react';
@@ -14,6 +15,7 @@ import { AbcAnalysisView } from './components/AbcAnalysisView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrderingSuggestionsView } from './components/OrderingSuggestionsView';
+import { PriceStrategiesView } from './components/PriceStrategiesView';
 import { ProductDetailDrawer } from './components/ProductDetailDrawer';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SalesReportsView } from './components/SalesReportsView';
@@ -92,6 +94,7 @@ import {
   type MovementRecord,
   type ParsedDbfTable,
   type PoHiFieldMapping,
+  type PriceStrategy,
   type ProductFieldMapping,
   type ProductOverride,
   type ProductRecord,
@@ -107,6 +110,7 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: typeof Layers }[] = [
   { id: 'stock', label: 'Stock Levels', icon: Layers },
   { id: 'ordering', label: 'Order Suggestions', icon: ShoppingCart },
   { id: 'sales', label: 'Sales Reports', icon: TrendingUp },
+  { id: 'pricing', label: 'Price Strategies', icon: Tag },
   { id: 'abc', label: 'ABC & Turnover', icon: BarChart3 },
   { id: 'transfers', label: 'Receiving & Vendors', icon: ArrowLeftRight },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -1501,6 +1505,45 @@ function WorkspaceApp() {
     [activePrefs, persistPreferences, showToast]
   );
 
+  const handleSavePriceStrategy = useCallback(
+    async (strategy: PriceStrategy) => {
+      const current = activePrefs.priceStrategies ?? [];
+      const existingIdx = current.findIndex((s) => s.id === strategy.id);
+      const nextStrategies =
+        existingIdx >= 0
+          ? current.map((s, idx) => (idx === existingIdx ? strategy : s))
+          : [strategy, ...current];
+      await persistPreferences({
+        ...activePrefs,
+        priceStrategies: nextStrategies,
+      });
+      showToast(
+        existingIdx >= 0
+          ? `Updated price strategy "${strategy.name}".`
+          : `Saved price strategy "${strategy.name}".`
+      );
+    },
+    [activePrefs, persistPreferences, showToast]
+  );
+
+  const handleDeletePriceStrategy = useCallback(
+    async (strategyId: string) => {
+      const current = activePrefs.priceStrategies ?? [];
+      const target = current.find((s) => s.id === strategyId);
+      const nextStrategies = current.filter((s) => s.id !== strategyId);
+      await persistPreferences({
+        ...activePrefs,
+        priceStrategies: nextStrategies,
+      });
+      showToast(
+        target
+          ? `Removed price strategy "${target.name}".`
+          : 'Removed price strategy.'
+      );
+    },
+    [activePrefs, persistPreferences, showToast]
+  );
+
   const handleRemapColumns = async (
     productMapping: ProductFieldMapping,
     invoiceMapping: InvoiceFieldMapping,
@@ -1979,6 +2022,21 @@ function WorkspaceApp() {
               periodLabel={periodLabel}
               onSavePromotion={handleSavePromotion}
               onDeletePromotion={handleDeletePromotion}
+              onSelectProductSku={handleSelectProductSku}
+              onGoToSync={() => openSettingsTab('local-sync')}
+              onNotify={showToast}
+            />
+          )}
+
+          {activeTab === 'pricing' && (
+            <PriceStrategiesView
+              strategies={activePrefs.priceStrategies ?? []}
+              items={enrichedItems}
+              allSales={formattedSales}
+              skuLinks={activePrefs.skuLinks}
+              liquorTypes={activePrefs.liquorTypes}
+              onSaveStrategy={handleSavePriceStrategy}
+              onDeleteStrategy={handleDeletePriceStrategy}
               onSelectProductSku={handleSelectProductSku}
               onGoToSync={() => openSettingsTab('local-sync')}
               onNotify={showToast}

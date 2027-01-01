@@ -20,6 +20,11 @@ import {
 } from './analytics';
 import type { EodDetailReport } from './eod';
 import type { EvaluatedDeal, PromotionsReportBundle } from './promotions';
+import type {
+  DetectedPriceChangeRow,
+  DetectedPriceChangesSummary,
+  EvaluatedPriceStrategy,
+} from './priceStrategies';
 import type { TrendingReportSummary, TrendingSkuRow } from './salesTrend';
 import { VENDOR_TYPE_META, type EnrichedSkuItem, type MovementRecord, type SalesRecord } from '../types/inventory';
 
@@ -2161,6 +2166,235 @@ export function exportTrendingReportPdf(
     `sales_for_microbiz_trending_${sanitizeFileSlug(summary.periodDescription)}_${sanitizeFileSlug(filterLabel)}.pdf`
   );
 }
+
+export function exportPriceStrategiesCsv(evaluated: EvaluatedPriceStrategy[]): void {
+  const headers = [
+    'Strategy Name',
+    'Status',
+    'Verdict',
+    'Scope',
+    'Shift',
+    'Start Date',
+    'End Date',
+    'Baseline Days',
+    'Active Days',
+    'Before Avg Price',
+    'After Avg Price',
+    'Price Change %',
+    'Before Units/Day',
+    'After Units/Day',
+    'Units/Day Change %',
+    'Before Margin %',
+    'After Margin %',
+    'Margin Δ (pts)',
+    'Before Profit/Day',
+    'After Profit/Day',
+    'Profit/Day Δ',
+    '30-Day Profit Impact',
+    'Notes',
+  ];
+
+  const rows = evaluated.map((ev) => [
+    ev.strategy.name,
+    ev.strategy.status,
+    ev.verdict,
+    ev.scopeDisplay,
+    ev.strategy.shift === 'day' ? 'Daytime (#6)' : ev.strategy.shift === 'night' ? 'Nighttime' : 'All Shifts',
+    ev.activeStartDate,
+    ev.strategy.endDate ?? 'Ongoing',
+    ev.baselineDaysUsed,
+    ev.activeDaysElapsed,
+    ev.beforeAvgPrice.toFixed(2),
+    ev.afterAvgPrice.toFixed(2),
+    ev.priceDeltaPct !== null ? `${ev.priceDeltaPct > 0 ? '+' : ''}${ev.priceDeltaPct.toFixed(1)}%` : '',
+    ev.beforeUnitsPerDay.toFixed(2),
+    ev.afterUnitsPerDay.toFixed(2),
+    ev.unitsPerDayDeltaPct !== null
+      ? `${ev.unitsPerDayDeltaPct > 0 ? '+' : ''}${ev.unitsPerDayDeltaPct.toFixed(1)}%`
+      : '',
+    ev.beforeMarginPct.toFixed(1),
+    ev.afterMarginPct.toFixed(1),
+    ev.marginDeltaPts.toFixed(1),
+    ev.beforeProfitPerDay.toFixed(2),
+    ev.afterProfitPerDay.toFixed(2),
+    ev.profitPerDayDelta.toFixed(2),
+    ev.projected30DayProfitImpact.toFixed(2),
+    ev.strategy.notes ?? '',
+  ]);
+
+  exportCsv(headers, rows, 'sales_for_microbiz_price_strategies.csv');
+}
+
+export function exportPriceStrategiesPdf(evaluated: EvaluatedPriceStrategy[]): void {
+  const winning = evaluated.filter((e) => e.verdict === 'winning').length;
+  const underperforming = evaluated.filter((e) => e.verdict === 'underperforming').length;
+  const net30d = evaluated.reduce((sum, e) => sum + e.projected30DayProfitImpact, 0);
+
+  const pdf = initPdfDocument(
+    'Price Strategies Report',
+    `${evaluated.length} logged pricing ${evaluated.length === 1 ? 'strategy' : 'strategies'}`,
+    [
+      { label: 'Total Strategies', value: String(evaluated.length) },
+      { label: 'Winning', value: String(winning) },
+      { label: 'Underperforming', value: String(underperforming) },
+      { label: 'Est. 30d Profit Impact', value: `${net30d >= 0 ? '+' : ''}${formatCurrency(net30d)}` },
+    ]
+  );
+
+  autoTable(pdf, {
+    startY: 130,
+    head: [
+      [
+        'Strategy',
+        'Scope',
+        'Start',
+        'Price Δ',
+        'Units/d Δ',
+        'Margin',
+        'Profit/d Δ',
+        '30d Impact',
+        'Verdict',
+      ],
+    ],
+    body: evaluated.map((ev) => [
+      ev.strategy.name.slice(0, 26),
+      ev.scopeDisplay.slice(0, 22),
+      ev.activeStartDate,
+      ev.priceDeltaPct !== null ? `${ev.priceDeltaPct > 0 ? '+' : ''}${ev.priceDeltaPct.toFixed(1)}%` : '—',
+      ev.unitsPerDayDeltaPct !== null
+        ? `${ev.unitsPerDayDeltaPct > 0 ? '+' : ''}${ev.unitsPerDayDeltaPct.toFixed(1)}%`
+        : '—',
+      `${ev.beforeMarginPct.toFixed(1)}%→${ev.afterMarginPct.toFixed(1)}%`,
+      `${ev.profitPerDayDelta >= 0 ? '+' : ''}${formatCurrency(ev.profitPerDayDelta)}`,
+      `${ev.projected30DayProfitImpact >= 0 ? '+' : ''}${formatCurrency(ev.projected30DayProfitImpact)}`,
+      ev.verdict,
+    ]),
+    styles: { fontSize: 7.5, cellPadding: 3.8, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [29, 78, 216], textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+      5: { halign: 'right' },
+      6: { halign: 'right', fontStyle: 'bold' },
+      7: { halign: 'right', fontStyle: 'bold' },
+    },
+    margin: { left: 36, right: 36 },
+  });
+
+  pdf.save('sales_for_microbiz_price_strategies.pdf');
+}
+
+export function exportDetectedPriceChangesCsv(
+  rows: DetectedPriceChangeRow[],
+  summary: DetectedPriceChangesSummary
+): void {
+  const headers = [
+    'SKU',
+    'Item Name',
+    'Category',
+    'Liquor Type',
+    'Vendor',
+    `${summary.priorLabel} Avg Price`,
+    `${summary.recentLabel} Avg Price`,
+    'Price Change $',
+    'Price Change %',
+    'Prior Units/Day',
+    'Recent Units/Day',
+    'Units/Day Change %',
+    'Prior Margin %',
+    'Recent Margin %',
+    'Margin Δ (pts)',
+    'Profit/Day Δ',
+    'Est. 30-Day Profit Impact',
+  ];
+
+  const csvRows = rows.map((r) => [
+    r.sku,
+    r.name,
+    r.category,
+    r.liquorType,
+    r.vendor,
+    r.priorAvgPrice.toFixed(2),
+    r.recentAvgPrice.toFixed(2),
+    r.priceDelta.toFixed(2),
+    `${r.priceDeltaPct > 0 ? '+' : ''}${r.priceDeltaPct.toFixed(1)}%`,
+    r.priorUnitsPerDay.toFixed(2),
+    r.recentUnitsPerDay.toFixed(2),
+    r.unitsDeltaPct !== null ? `${r.unitsDeltaPct > 0 ? '+' : ''}${r.unitsDeltaPct.toFixed(1)}%` : '',
+    r.priorMarginPct.toFixed(1),
+    r.recentMarginPct.toFixed(1),
+    r.marginDeltaPts.toFixed(1),
+    r.profitPerDayDelta.toFixed(2),
+    r.projected30DayProfitImpact.toFixed(2),
+  ]);
+
+  exportCsv(
+    headers,
+    csvRows,
+    `sales_for_microbiz_detected_price_changes_${summary.window}.csv`
+  );
+}
+
+export function exportDetectedPriceChangesPdf(
+  rows: DetectedPriceChangeRow[],
+  summary: DetectedPriceChangesSummary
+): void {
+  const pdf = initPdfDocument(
+    'Auto-Detected Price Changes Report',
+    `${summary.priorLabel} vs ${summary.recentLabel}${summary.anchorDate ? ` (ending ${summary.anchorDate})` : ''} · ${rows.length} items`,
+    [
+      { label: 'Prices Raised', value: String(summary.priceUpCount) },
+      { label: 'Prices Lowered', value: String(summary.priceDownCount) },
+      { label: 'Profit Improved', value: String(summary.profitImprovedCount) },
+      {
+        label: 'Net 30d Profit Impact',
+        value: `${summary.netMonthlyProfitImpact >= 0 ? '+' : ''}${formatCurrency(summary.netMonthlyProfitImpact)}`,
+      },
+    ]
+  );
+
+  autoTable(pdf, {
+    startY: 130,
+    head: [
+      [
+        'SKU',
+        'Item Name',
+        'Prior Price',
+        'Recent Price',
+        'Price Δ',
+        'Units/d Δ',
+        'Margin Δ',
+        '30d Profit Δ',
+      ],
+    ],
+    body: rows.slice(0, 200).map((r) => [
+      r.sku,
+      r.name.slice(0, 30),
+      formatCurrency(r.priorAvgPrice),
+      formatCurrency(r.recentAvgPrice),
+      `${r.priceDeltaPct > 0 ? '+' : ''}${r.priceDeltaPct.toFixed(1)}%`,
+      r.unitsDeltaPct !== null ? `${r.unitsDeltaPct > 0 ? '+' : ''}${r.unitsDeltaPct.toFixed(1)}%` : '—',
+      `${r.marginDeltaPts > 0 ? '+' : ''}${r.marginDeltaPts.toFixed(1)} pts`,
+      `${r.projected30DayProfitImpact >= 0 ? '+' : ''}${formatCurrency(r.projected30DayProfitImpact)}`,
+    ]),
+    styles: { fontSize: 7.6, cellPadding: 3.8, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [29, 78, 216], textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      2: { halign: 'right' },
+      3: { halign: 'right', fontStyle: 'bold' },
+      4: { halign: 'right', fontStyle: 'bold' },
+      5: { halign: 'right' },
+      6: { halign: 'right' },
+      7: { halign: 'right', fontStyle: 'bold' },
+    },
+    margin: { left: 36, right: 36 },
+  });
+
+  pdf.save(`sales_for_microbiz_detected_price_changes_${summary.window}.pdf`);
+}
+
 
 
 

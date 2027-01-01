@@ -1,4 +1,4 @@
-export type ActiveTab = 'stock' | 'ordering' | 'sales' | 'abc' | 'transfers' | 'settings';
+export type ActiveTab = 'stock' | 'ordering' | 'sales' | 'pricing' | 'abc' | 'transfers' | 'settings';
 export type SettingsSubTab = 'local-sync' | 'liquor-types' | 'defaults' | 'archived' | 'updates';
 
 export type SyncTrigger = 'drive_manual' | 'drive_auto' | 'local_upload';
@@ -301,6 +301,35 @@ export interface UserPreferences {
   archivedSkus: string[]; // Uppercase SKU keys archived by the user (hidden from stock/ordering, kept in sales history)
   githubRepo: string; // Optional GitHub owner/repo for checking app releases (e.g. myuser/sales-for-microbiz)
   promotions: DealPromotion[]; // Manually logged / named vendor deals & sales promotions
+  priceStrategies: PriceStrategy[]; // Logged pricing strategy experiments & price change tests
+}
+
+export type PriceStrategyType =
+  | 'price_increase'
+  | 'price_decrease'
+  | 'price_ending'
+  | 'shift_pricing'
+  | 'bundle_promo'
+  | 'margin_target'
+  | 'other';
+
+export type PriceStrategyScope = 'store' | 'category' | 'liquorType' | 'vendor' | 'sku';
+export type PriceStrategyStatus = 'active' | 'completed' | 'reverted';
+
+export interface PriceStrategy {
+  id: string;
+  name: string;
+  strategyType: PriceStrategyType;
+  scope: PriceStrategyScope;
+  scopeValue: string; // Empty for 'store'; category name, liquorType, vendor key/name, or SKU
+  scopeLabel?: string; // Friendly display label (e.g. product name or vendor display name)
+  shift: 'all' | 'day' | 'night';
+  startDate: string; // YYYY-MM-DD when the price change took effect
+  endDate?: string; // Optional YYYY-MM-DD if the test ended
+  baselineDays: number; // Days before startDate used for baseline comparison (e.g. 14, 30, 60, 90)
+  status: PriceStrategyStatus;
+  notes?: string;
+  createdAt?: string;
 }
 
 export interface InventorySnapshotMeta {
