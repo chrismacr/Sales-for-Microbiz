@@ -13,3 +13,5 @@ desktop/release/
 src-tauri/target/
 src-tauri/gen/
 src-tauri/icons/
+src/assets/images/
+public/assets/aistudio/
